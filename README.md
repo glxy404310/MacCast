@@ -1,48 +1,105 @@
-# MacCast
+<p align="center">
+  <img src="docs/images/maccast.png" width="84" height="84" alt="">
+</p>
+<h1 align="center">MacCast</h1>
+<p align="center">
+  <strong>把 Windows 显示器变成 Mac 的无线第二屏</strong><br>
+  局域网镜像与扩展，支持 Windows 键鼠控制
+</p>
+<p align="center">
+  <a href="https://github.com/glxy404310/MacCast/releases/download/v0.5.2/MacCast-Windows-0.5.2-x64.zip"><strong>下载 Windows 接收端</strong></a>
+  &nbsp; · &nbsp;
+  <a href="https://github.com/glxy404310/MacCast/releases/download/v0.5.2/MacCast-M4-0.5.2.zip"><strong>下载 Mac 发送端</strong></a>
+</p>
+<p align="center">
+  <a href="https://github.com/glxy404310/MacCast/releases/tag/v0.5.2">v0.5.2 与校验值</a> ·
+  <a href="guide.txt">使用说明</a> ·
+  <a href="BUILD.md">构建指南</a>
+</p>
 
-让连在 Windows 电脑上的显示器成为 Mac 的无线扩展屏，也可以直接镜像 Mac 主屏。两台电脑接入同一局域网后，在 Windows 投屏窗口里就能用鼠标和键盘操作 Mac。
+![Windows 上的 MacCast 投屏窗口，底栏提供隐藏底栏、返回设置和全屏按钮](docs/images/stream.png)
 
-## 下载 0.5.2
+<p align="center"><em>Windows 投屏窗口 · 本机 1080p 测试画面</em></p>
 
-| 设备 | 下载 | 启动方式 |
-| --- | --- | --- |
-| Windows 11 x64 | [Windows 接收端](https://github.com/glxy404310/MacCast/releases/download/v0.5.2/MacCast-Windows-0.5.2-x64.zip) | 完整解压，打开文件夹中的 `MacCast.exe` |
-| Apple 芯片 Mac，macOS 13 或更高版本 | [Mac 发送端](https://github.com/glxy404310/MacCast/releases/download/v0.5.2/MacCast-M4-0.5.2.zip) | 在 Mac 上解压，将 `MacCast.app` 拖入「应用程序」并打开 |
+## 选择投屏方式
 
-[全部版本与校验文件](https://github.com/glxy404310/MacCast/releases) · [详细使用说明](guide.txt) · [从源码构建](BUILD.md)
-
-Windows 版未做发行商签名，Mac 版使用临时签名，未经 Apple 公证。请核对下载来源和发布页的 SHA-256 校验值，保留系统安全保护。
-
-## 第一次投屏
-
-1. 两端连入同一可信局域网。在 Windows 打开 MacCast，点击「配对 Mac」，记下窗口显示的 Windows 地址。
-2. 在 Mac 菜单栏点 **MC → 连接 Windows…**，输入该地址。核对两边显示的六位数字，一致后分别确认。
-3. 在 Mac 的「系统设置 → 隐私与安全性」中允许 MacCast 录制屏幕。需要键鼠控制时再授予「辅助功能」权限。按系统提示重新打开应用。
-4. 在 **MC** 中选「2K 扩展屏」或「主屏镜像」，点击「开始直连投屏」。点击 Windows 中的投屏画面即可控制 Mac。
-
-扩展屏是独立桌面。若只看到壁纸，把 Mac 上的窗口拖到扩展屏，或切换为「主屏镜像」。
-
-| 操作 | 快捷键 |
+| 投屏模式 | 画面 |
 | --- | --- |
-| 切换全屏和窗口 | F11 |
-| 显示或隐藏底栏 | Ctrl + Alt + B |
-| 进入全屏，再按一次最小化回到 Windows | Ctrl + Alt + M |
+| **2K 扩展屏** | 独立桌面，2560 × 1440，目标上限 120 FPS |
+| **主屏镜像** | 同步显示内屏，保持原比例，最高 60 FPS |
 
-## 画面与连接
+扩展屏默认开启。**如果只看到壁纸**，把 Mac 上的窗口拖到「MacCast 2K」即可。想直接看到内屏上的窗口，切到「主屏镜像」。
 
-- **2K 扩展屏**使用 2560 × 1440 虚拟显示器，最高目标为 120 FPS。实际帧率取决于网络、编解码和显示器刷新率。静止画面会减少更新。虚拟显示器使用 macOS 私有接口，系统更新可能影响兼容性。
-- **主屏镜像**按比例显示 Mac 主屏。默认使用 H.264，也可尝试 HEVC 节省带宽，或用 JPEG 兼容模式排查解码问题。
-- **局域网直连**通过配对后的 TLS 通道传输画面和控制消息，可选系统声音和纯文本剪贴板。仅在可信网络上配对，请勿将直连端口 TCP 47632 暴露到公网。
-- **AirPlay** 可作为备用接收方式。开始直连前请先停止 AirPlay 镜像。
+## 第一次连接
 
-## 可选的合盖投屏
+### 1. 打开两端应用
 
-接通 Mac 电源并使用「2K 扩展屏」。首次在 **MC → 启用或修复自动合盖…** 中授权安装本机助手。等待出现「合盖 · 已就绪 · 可以合盖」后再合盖。此时助手会临时禁止系统睡眠。请保持通风，投屏时不要把电脑放入包中。
+- **Windows 11 x64** · 完整解压下载包，运行 `MacCast.exe`。请保留同目录下的 `Link.exe`、`engine` 和 `licenses`。
+- **Apple 芯片 Mac，macOS 13 或更高版本** · 在 Mac 上解压，将 `MacCast.app` 拖进「应用程序」并打开。菜单栏会出现 **MC**。
 
-**Windows 窗口的关闭按钮只会隐藏窗口。** 结束时建议先开盖，再右键 Windows 托盘图标选择「断开直连投屏」，或在 Mac 上选择「停止直连投屏」。正常断开、拔电或心跳超时后，助手会尝试恢复原睡眠设置。卸载前请先在 MC 中选择「移除合盖助手…」。异常恢复步骤见[使用说明](guide.txt)。
+Windows 版未做发行商签名，Mac 版使用临时签名，未经 Apple 公证。请核对[下载来源和 SHA-256 校验值](https://github.com/glxy404310/MacCast/releases/tag/v0.5.2)，保留系统安全保护。
+
+### 2. 配对 Mac
+
+让两台电脑连入同一可信局域网。在 Windows 接收端点击右侧的 **配对 Mac**。
+
+<p align="center">
+  <img src="docs/images/receiver.png" width="680" alt="MacCast 接收端首页，配对 Mac 按钮位于本机地址右侧">
+</p>
+
+在 Mac 上点 **MC → 连接 Windows…**，输入 Windows 窗口中的「本机地址」。下图为本机测试时的示例地址，请以自己窗口里的数字为准。
+
+![等待配对状态，显示本机地址和取消配对按钮](docs/images/pairing.png)
+
+核对两端显示的六位数字，一致后分别确认。在 Mac「系统设置 → 隐私与安全性」中，允许 MacCast 录制屏幕。需要键鼠控制时，再授予「辅助功能」权限。按系统提示重新打开应用。Windows 显示绿色的「控制通道已连接」时，键鼠配对已完成。
+
+![授权完成后的测试界面，绿色文字显示控制通道已连接](docs/images/connected.png)
+
+### 3. 开始投屏
+
+在 Mac 菜单栏选择「2K 扩展屏」或「主屏镜像」，再点 **MC → 开始直连投屏**。点击 Windows 投屏画面即可接管键鼠，无需先用 Mac 鼠标点击扩展屏。
+
+| 操作 | Windows 快捷键 |
+| --- | --- |
+| 在全屏和窗口之间切换 | <kbd>F11</kbd> |
+| 隐藏或恢复底栏 | <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>B</kbd> |
+| 进入全屏，再按一次最小化回到 Windows | <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>M</kbd> |
+
+**结束投屏**时，右键 Windows 托盘图标选择「断开直连投屏」，或在 Mac 点「停止直连投屏」。点击 Windows 窗口的 × 只会隐藏窗口，投屏仍会继续。
+
+## 常见问题
+
+<details>
+<summary><strong>为什么没有一直显示 120 FPS？</strong></summary>
+
+120 FPS 是 2K 扩展屏的目标上限。桌面静止时更新会减少，可以连续滚动页面观察帧率。实际流畅度还受网络、编解码性能和显示器刷新率影响。虚拟显示器使用 macOS 私有接口，系统更新可能影响兼容性。
+
+默认使用 H.264。带宽有限时可尝试 HEVC。遇到解码黑屏时可切到 JPEG 兼容模式排查。Windows 首页的 1080p / 2K 按钮仅影响 AirPlay。
+
+</details>
+
+<details>
+<summary><strong>Mac 合盖后还能继续投屏吗？</strong></summary>
+
+接通电源，选择「2K 扩展屏」。首次在 **MC → 启用或修复自动合盖…** 中授权安装本机助手，等菜单显示「合盖 · 已就绪 · 可以合盖」后再合盖。
+
+助手会临时禁止系统睡眠。请保持通风，投屏期间不要把电脑放进包里。结束时建议先开盖再断开。正常断开、拔电或心跳超时后，助手会尝试恢复原睡眠设置。
+
+卸载应用前，请先在 MC 中选择「移除合盖助手…」。恢复异常时请参阅[使用说明](guide.txt)。
+
+</details>
+
+<details>
+<summary><strong>需要开启 AirPlay 吗？会共享哪些内容？</strong></summary>
+
+局域网直连可独立使用。AirPlay 是备用接收方式，开始直连前请先停止 AirPlay 镜像。
+
+直连通过配对后的 TLS 通道传输投屏画面和控制消息。系统声音和纯文本剪贴板可选，不包含文件传输。请只在可信局域网内配对，避免将 TCP 47632 端口暴露到公网。
+
+</details>
 
 ## 源码与许可
 
-MacCast 和对 [UxPlay](https://github.com/FDH2/UxPlay) 的修改按照 [GPL v3](LICENSE) 发布。`src/` 包含两端程序、合盖助手和构建脚本。`UxPlay-master/` 是上游快照，构建时由 `src/build_engine.py` 应用适配修改。`cache/ucrt64.db` 是构建所用的 MSYS2 软件包索引。
+[构建指南](BUILD.md) · [两端源码](src/) · [第三方声明](NOTICE.txt) · [依赖版本与来源](packages.txt)
 
-第三方依赖保留各自的许可证。详见 [NOTICE.txt](NOTICE.txt)、[依赖版本与来源](packages.txt) 和下载包中的许可文件。
+MacCast 和对 [UxPlay](https://github.com/FDH2/UxPlay) 的修改按 [GPL v3](LICENSE) 发布。[构建脚本](src/build_engine.py) 会在编译时将适配补丁应用到 [UxPlay 上游快照](UxPlay-master/)。`cache/ucrt64.db` 是构建所用的 MSYS2 软件包索引。第三方依赖保留各自的许可证，许可文件随下载包提供。
