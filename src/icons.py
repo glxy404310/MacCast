@@ -1,0 +1,11 @@
+from PIL import Image,ImageDraw
+a=Image.new("RGBA",(1024,1024))
+d=ImageDraw.Draw(a)
+d.rounded_rectangle((40,40,984,984),218,(15,27,51))
+d.rounded_rectangle((212,248,812,687),56,(99,214,236))
+d.rounded_rectangle((256,292,768,643),20,(19,36,72))
+d.polygon([(330,549),(440,409),(516,504),(590,384),(698,549)],(125,237,198))
+d.rounded_rectangle((475,661,549,760),12,(99,214,236))
+d.rounded_rectangle((370,745,654,792),22,(99,214,236))
+a.save('src/MacCast.ico',sizes=[(x,x) for x in (16,24,32,48,64,128,256)])
+a.save('src/MacCast.icns')

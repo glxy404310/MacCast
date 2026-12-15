@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+ <key>CFBundleExecutable</key><string>MacCast</string>
+ <key>CFBundleIdentifier</key><string>local.maccast.link</string>
+ <key>CFBundleName</key><string>MacCast</string>
+ <key>CFBundleDisplayName</key><string>MacCast</string>
+ <key>CFBundleIconFile</key><string>MacCast.icns</string>
+ <key>CFBundleShortVersionString</key><string>0.5.2</string>
+ <key>CFBundleVersion</key><string>7</string>
+ <key>CFBundlePackageType</key><string>APPL</string>
+ <key>LSMinimumSystemVersion</key><string>13.0</string>
+ <key>LSUIElement</key><true/>
+ <key>NSHighResolutionCapable</key><true/>
+ <key>NSLocalNetworkUsageDescription</key><string>连接你配对的 Windows 电脑，传输你主动共享的画面、声音、键鼠操作及可选的纯文本。</string>
+ <key>NSAccessibilityUsageDescription</key><string>将你授权的 Windows 键盘和鼠标操作传给 Mac。</string>
+ <key>NSAudioCaptureUsageDescription</key><string>直连时将 Mac 系统声音传到已配对的 Windows，不使用麦克风。</string>
+ <key>NSScreenCaptureUsageDescription</key><string>仅在你主动开始直连投屏时，将你选定的扩展屏或主屏幕传给已配对的 Windows。</string>
+</dict>
+</plist>
