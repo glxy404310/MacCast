@@ -44,8 +44,8 @@ func feedback(msg string) {
 		}
 	}
 	d.encMu.Unlock()
-	if d.stream != 0 && d.config != 0 {
+	if s := d.stream.Load(); s != nil && d.config != 0 {
 		call(d.config, "setMinimumFrameInterval:", cmTime{1, rate, 1, 0})
-		call(d.stream, "updateConfiguration:completionHandler:", d.config, ID(0))
+		call(s.id, "updateConfiguration:completionHandler:", d.config, ID(0))
 	}
 }

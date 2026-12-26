@@ -6,18 +6,19 @@ import (
 )
 
 type powerOps struct {
-	read    func() (bool, error)
-	set     func(bool) error
-	mark    func(bool) error
-	display func(bool)
-	pause   func()
-	note    func(string)
+	read  func() (bool, error)
+	set   func(bool) error
+	mark  func(bool) error
+	hold  func(bool) bool
+	pause func()
+	note  func(string)
 }
 type lease struct {
 	powerOps
 	owned, active       bool
 	checkEvery, beats   int
 	reapplied, conflict bool
+	lidClosed           bool
 }
 
 func readStatus(s string) (bool, error) {
@@ -63,9 +64,10 @@ func (l *lease) release() error {
 }
 
 func (l *lease) restore() error {
+	l.lidClosed = false
 	l.beats, l.reapplied, l.conflict = 0, false, false
 	if l.active {
-		l.display(false)
+		l.hold(false)
 		l.active = false
 	}
 	if !l.owned {
@@ -92,8 +94,22 @@ func (l *lease) restore() error {
 	return l.release()
 }
 
+func (l *lease) heartbeat(ac, closed bool) byte {
+	// Another lid utility can react at this exact edge. Verify the setting
+	// now instead of waiting for the next periodic read.
+	if closed && !l.lidClosed && l.active {
+		l.beats = l.checkEvery
+	}
+	state := l.update(ac)
+	l.lidClosed = closed && l.active
+	if state == 'A' && closed {
+		return 'L'
+	}
+	return state
+}
+
 func (l *lease) yieldConflict() byte {
-	l.display(false)
+	l.hold(false)
 	l.active = false
 	l.conflict = true
 	if l.release() != nil {
@@ -126,6 +142,14 @@ func (l *lease) update(ac bool) byte {
 		if err != nil {
 			return 'E'
 		}
+		// Never change the global setting, or report ready, on a partial hold.
+		if !l.active {
+			if !l.hold(true) {
+				l.hold(false)
+				return 'I'
+			}
+			l.active = true
+		}
 		if !disabled {
 			if l.owned {
 				// Allow one repair per session, then stop competing with another writer.
@@ -136,6 +160,7 @@ func (l *lease) update(ac bool) byte {
 			} else {
 				// Persist recovery ownership before the first power change.
 				if l.mark(true) != nil {
+					l.restore()
 					return 'E'
 				}
 				l.owned = true
@@ -153,10 +178,6 @@ func (l *lease) update(ac bool) byte {
 				return 'E'
 			}
 		}
-	}
-	if !l.active {
-		l.display(true)
-		l.active = true
 	}
 	if !l.owned {
 		return 'P'

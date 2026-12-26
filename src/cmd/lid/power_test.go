@@ -7,6 +7,7 @@ import (
 
 type fakePower struct {
 	disabled, marked, displaying, failRestore, failMark bool
+	failHold                                            bool
 	reads, writes, marks, displays                      int
 }
 
@@ -32,12 +33,51 @@ func (f *fakePower) newLease() *lease {
 			f.marked = v
 			return nil
 		},
-		display: func(v bool) {
+		hold: func(v bool) bool {
 			f.displays++
 			f.displaying = v
+			return !v || !f.failHold
 		},
 	}}
 }
+
+func TestLidAssertionFailure(t *testing.T) {
+	for _, prior := range []bool{false, true} {
+		f := &fakePower{disabled: prior, failHold: true}
+		l := f.newLease()
+		for range 3 {
+			if state := l.update(true); state != 'I' || l.active || f.displaying || f.marked || f.disabled != prior || f.writes != 0 {
+				t.Fatalf("partial power hold reported %c or left side effects: %+v", state, f)
+			}
+		}
+		f.failHold = false
+		if state := l.update(true); (state != 'A' && !prior) || (state != 'P' && prior) {
+			t.Fatalf("failed to acquire after recovery: %c", state)
+		}
+		if l.restore() != nil || f.displaying || f.marked || f.disabled != prior {
+			t.Fatalf("bad cleanup: %+v", f)
+		}
+	}
+}
+func TestRecheckPowerOnClose(t *testing.T) {
+	f := new(fakePower)
+	l := f.newLease()
+	if l.heartbeat(true, false) != 'A' {
+		t.Fatal("initial lease")
+	}
+	f.disabled = false
+	if l.heartbeat(true, true) != 'L' || !f.disabled || f.writes != 2 {
+		t.Fatal("lid-close override not repaired immediately")
+	}
+	reads := f.reads
+	if l.heartbeat(true, true) != 'L' || f.reads != reads {
+		t.Fatal("repeated work without another lid transition")
+	}
+	if l.heartbeat(false, true) != 'B' || f.disabled || f.displaying || f.marked {
+		t.Fatal("closed lid overrode unplug protection")
+	}
+}
+
 func TestLidPower(t *testing.T) {
 	f := new(fakePower)
 	l := f.newLease()

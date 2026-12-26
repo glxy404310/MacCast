@@ -165,12 +165,14 @@ func (d *capture) releaseScreen() {
 }
 func showRemotePointer(show bool) {
 	d := currentCapture.Load()
-	if d == nil || !d.modern || d.stream == 0 || d.config == 0 || d.cursorShown == show {
+	if d == nil || !d.modern || d.config == 0 || d.cursorShown == show {
 		return
 	}
 	d.cursorShown = show
 	call(d.config, "setShowsCursor:", show)
-	call(d.stream, "updateConfiguration:completionHandler:", d.config, ID(0))
+	if s := d.stream.Load(); s != nil {
+		call(s.id, "updateConfiguration:completionHandler:", d.config, ID(0))
+	}
 }
 func controlDisplay() uint32 {
 	if d := currentCapture.Load(); d != nil {

@@ -257,7 +257,11 @@ func scanLines(c *tls.Conn, s *bufio.Scanner, live *atomic.Bool) <-chan string {
 		defer close(raw)
 		for s.Scan() {
 			if live.Load() {
-				c.SetReadDeadline(time.Now().Add(6 * time.Second))
+				deadline := time.Now().Add(6 * time.Second)
+				if d := currentCapture.Load(); d != nil && d.started.Load() && d.control == c {
+					deadline = d.window.deadline(d.began, deadline)
+				}
+				c.SetReadDeadline(deadline)
 			}
 			select {
 			case raw <- s.Text():
@@ -356,6 +360,9 @@ func receive(msg string) {
 		if inDialog || !active || !allowed {
 			return
 		}
+		if d := currentCapture.Load(); d != nil && d.recovery.active {
+			return // never replay keyboard or mouse input against a frozen picture
+		}
 		if strings.HasPrefix(msg, "clip ") {
 			if !clipboard {
 				return
@@ -384,6 +391,7 @@ func tick(_ ID, _ SEL, _ ID) {
 			fn()
 		case msg, ok := <-incoming:
 			if !ok {
+				endDirect("控制连接中断")
 				stop()
 				label("连接中断 · 正在重试")
 				goto out
@@ -510,12 +518,17 @@ func main() {
 	app = call(cl("NSApplication"), "sharedApplication")
 	call(app, "setActivationPolicy:", 1)
 	cls, err := objc.RegisterClass("MacCastDelegate", objc.GetClass("NSObject"), nil, nil, []objc.MethodDef{
+		{Cmd: selector("willSleep:"), Fn: willSleep},
 		{Cmd: selector("lid:"), Fn: lidClick}, {Cmd: selector("mode:"), Fn: changeMode}, {Cmd: selector("compatible:"), Fn: compatibleClick}, {Cmd: selector("direct:"), Fn: directClick}, {Cmd: selector("sound:"), Fn: soundClick}, {Cmd: selector("tick:"), Fn: tick}, {Cmd: selector("pair:"), Fn: pair}, {Cmd: selector("permissions:"), Fn: permissions}, {Cmd: selector("forget:"), Fn: forget}, {Cmd: selector("login:"), Fn: login}, {Cmd: selector("exitApp:"), Fn: exitApp},
 	})
 	if err != nil {
 		panic(err)
 	}
 	delegate = call(ID(cls), "new")
+	if name := findSymbol(purego.RTLD_DEFAULT, "NSWorkspaceWillSleepNotification"); name != nil && *name != 0 {
+		center := call(call(cl("NSWorkspace"), "sharedWorkspace"), "notificationCenter")
+		call(center, "addObserver:selector:name:object:", delegate, selector("willSleep:"), *name, ID(0))
+	}
 	bar = call(call(cl("NSStatusBar"), "systemStatusBar"), "statusItemWithLength:", float64(-1))
 	call(bar, "retain")
 	menu := call(cl("NSMenu"), "new")
@@ -562,6 +575,8 @@ func main() {
 
 	separator()
 	lidStatus = item("合盖", "")
+	lidLast = item("", "")
+	call(lidLast, "setHidden:", true)
 	lidInstall = item("启用或修复自动合盖…", "lid")
 	lidRemove = item("移除合盖助手…", "lid")
 	lidIdle()
@@ -576,7 +591,7 @@ func main() {
 	item("忘记配对", "forget")
 
 	separator()
-	item("MacCast 0.5.5", "")
+	item("MacCast 0.5.6", "")
 	item("退出 MacCast", "exitApp")
 	call(bar, "setMenu:", menu)
 	board = call(cl("NSPasteboard"), "generalPasteboard")

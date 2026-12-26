@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -70,6 +71,7 @@ func main() {
 	}()
 	var current, pending candidate
 	var video *tls.Conn
+	var extendedControl atomic.Pointer[tls.Conn]
 	closedVideo := make(chan *tls.Conn, 1)
 	var until, confirmUntil time.Time
 	tick := time.NewTicker(time.Second)
@@ -104,7 +106,11 @@ func main() {
 			s := lineReader(c)
 			for s.Scan() {
 				replies <- response{c, s.Text()}
-				c.SetReadDeadline(time.Now().Add(7 * time.Second))
+				timeout := 7 * time.Second
+				if extendedControl.Load() == c {
+					timeout = extendedReadTimeout
+				}
+				c.SetReadDeadline(time.Now().Add(timeout))
 			}
 			replies <- response{c, "OFF"}
 		}()
@@ -132,7 +138,16 @@ func main() {
 					continue
 				}
 				video = p.c
-				go func(c *tls.Conn) { relay(c, os.Stderr); closedVideo <- c }(p.c)
+				go func(c, control *tls.Conn) {
+					relay(c, os.Stderr, func() {
+						extendedControl.Store(control)
+						control.SetReadDeadline(time.Now().Add(extendedReadTimeout))
+					})
+					if extendedControl.CompareAndSwap(control, nil) {
+						control.SetReadDeadline(time.Now().Add(7 * time.Second))
+					}
+					closedVideo <- c
+				}(p.c, current.c)
 				continue
 			}
 			if p.peer == trusted && trusted != "" {

@@ -67,16 +67,25 @@ func mark(on bool) error {
 }
 
 var (
-	info                    func() uintptr
-	source                  func(uintptr) uintptr
-	equal                   func(uintptr, uintptr) bool
-	cfRelease               func(uintptr)
-	cfString                func(uintptr, string, uint32) uintptr
-	createAssertion         func(uintptr, uint32, uintptr, *uint32) int32
-	releaseAssertion        func(uint32) int32
-	procPath                func(int32, *byte, uint32) int32
-	acName, prevent, reason uintptr
-	assertion               uint32
+	info             func() uintptr
+	source           func(uintptr) uintptr
+	equal            func(uintptr, uintptr) bool
+	cfRelease        func(uintptr)
+	cfString         func(uintptr, string, uint32) uintptr
+	createAssertion  func(uintptr, uint32, uintptr, *uint32) int32
+	releaseAssertion func(uint32) int32
+	matchService     func(string) uintptr
+	getService       func(uint32, uintptr) uint32
+	getProperty      func(uint32, uintptr, uintptr, uint32) uintptr
+	releaseService   func(uint32) int32
+	cfType           func(uintptr) uintptr
+	booleanType      func() uintptr
+	booleanValue     func(uintptr) bool
+	lidKey           uintptr
+	procPath         func(int32, *byte, uint32) int32
+	acName, reason   uintptr
+	prevent          [2]uintptr
+	assertions       [2]uint32
 )
 
 func setup() {
@@ -100,9 +109,37 @@ func setup() {
 	purego.RegisterLibFunc(&cfString, cf, "CFStringCreateWithCString")
 	purego.RegisterLibFunc(&createAssertion, kit, "IOPMAssertionCreateWithName")
 	purego.RegisterLibFunc(&releaseAssertion, kit, "IOPMAssertionRelease")
+	purego.RegisterLibFunc(&matchService, kit, "IOServiceMatching")
+	purego.RegisterLibFunc(&getService, kit, "IOServiceGetMatchingService")
+	purego.RegisterLibFunc(&getProperty, kit, "IORegistryEntryCreateCFProperty")
+	purego.RegisterLibFunc(&releaseService, kit, "IOObjectRelease")
+	lidKey = cfString(0, "AppleClamshellState", 0x08000100)
+	purego.RegisterLibFunc(&cfType, cf, "CFGetTypeID")
+	purego.RegisterLibFunc(&booleanType, cf, "CFBooleanGetTypeID")
+	purego.RegisterLibFunc(&booleanValue, cf, "CFBooleanGetValue")
 	acName = cfString(0, "AC Power", 0x08000100)
-	prevent = cfString(0, "PreventUserIdleDisplaySleep", 0x08000100)
+	prevent[0] = cfString(0, "PreventSystemSleep", 0x08000100)
+	prevent[1] = cfString(0, "PreventUserIdleDisplaySleep", 0x08000100)
 	reason = cfString(0, "MacCast connected 2K display", 0x08000100)
+}
+
+// A missing lid sensor must not enable the extra transition interval.
+func lidClosed() bool {
+	match := matchService("IOPMrootDomain")
+	if match == 0 {
+		return false
+	}
+	service := getService(0, match) // consumes match
+	if service == 0 {
+		return false
+	}
+	defer releaseService(service)
+	value := getProperty(service, lidKey, 0, 0)
+	if value == 0 {
+		return false
+	}
+	defer cfRelease(value)
+	return cfType(value) == booleanType() && booleanValue(value)
 }
 func powered() bool {
 	snapshot := info()
@@ -113,16 +150,21 @@ func powered() bool {
 	name := source(snapshot)
 	return name != 0 && equal(name, acName)
 }
-func display(on bool) {
-	if on && assertion == 0 {
-		if createAssertion(prevent, 255, reason, &assertion) != 0 {
-			assertion = 0
+func hold(on bool) bool {
+	for i, kind := range prevent {
+		if on && assertions[i] == 0 {
+			var id uint32
+			if rc := createAssertion(kind, 255, reason, &id); rc != 0 || id == 0 {
+				fmt.Fprintf(os.Stderr, "power assertion %d failed: %#x\n", i, uint32(rc))
+				return false
+			}
+			assertions[i] = id
+		} else if !on && assertions[i] != 0 {
+			releaseAssertion(assertions[i])
+			assertions[i] = 0
 		}
 	}
-	if !on && assertion != 0 {
-		releaseAssertion(assertion)
-		assertion = 0
-	}
+	return true
 }
 
 // The socket is mode 0600 for the installing user. Also check the peer's
@@ -187,7 +229,8 @@ func serve(c *net.UnixConn, l *lease, digest string) bool {
 			break
 		}
 		heartbeat = true
-		b[0] = l.update(powered())
+		ac := powered()
+		b[0] = l.heartbeat(ac, ac && lidClosed())
 		c.SetWriteDeadline(time.Now().Add(time.Second))
 		if _, e := c.Write(b[:]); e != nil || b[0] == 'E' {
 			break
@@ -204,7 +247,7 @@ func run() error {
 		return errors.New("invalid uid")
 	}
 	l := lease{powerOps: powerOps{
-		read: get, set: set, mark: mark, display: display,
+		read: get, set: set, mark: mark, hold: hold,
 		pause: func() { time.Sleep(150 * time.Millisecond) },
 		note:  func(s string) { fmt.Fprintln(os.Stderr, s) },
 	}}

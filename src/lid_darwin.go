@@ -23,10 +23,20 @@ const lidPlist = "/Library/LaunchDaemons/local.maccast.lid.plist"
 const lidApp = "/Applications/MacCast.app/Contents/MacOS/MacCast"
 
 var lidDigest string // sha256 of the packaged helper, pinned by the build
-var lidStatus, lidInstall, lidRemove ID
+var lidStatus, lidInstall, lidRemove, lidLast ID
 var lidBusy bool
 
+func willSleep(_ ID, _ SEL, _ ID) {
+	if d := currentCapture.Load(); d != nil && d.lidState != 0 {
+		d.sleepAt = time.Since(d.began).Milliseconds()
+	}
+}
+
 func lidLabel(s string) { call(lidStatus, "setTitle:", ns("合盖 · "+s)) }
+func lidLastStop(reason string) {
+	call(lidLast, "setTitle:", ns("上次直连 · "+reason))
+	call(lidLast, "setHidden:", false)
+}
 func lidIdle() {
 	if lidBusy {
 		return
@@ -272,7 +282,7 @@ func (d *capture) lidWatch() {
 			return
 		}
 		state := byte('W')
-		if liveEcho(time.Since(d.began).Milliseconds(), d.lastEcho.Load()) {
+		if d.window.renewable(time.Since(d.began).Milliseconds(), d.lastEcho.Load()) {
 			mu.Lock()
 			if c == nil {
 				c, _ = net.DialTimeout("unix", lidSocket, 500*time.Millisecond)
@@ -284,7 +294,7 @@ func (d *capture) lidWatch() {
 				return
 			default:
 			}
-			state = 'E'
+			state = 'D'
 			if link != nil {
 				link.SetDeadline(time.Now().Add(10 * time.Second))
 				state = lidRequest(link, 'H')
@@ -295,6 +305,12 @@ func (d *capture) lidWatch() {
 		} else {
 			closeLink()
 		}
+		if d.window.observe(state, time.Since(d.began).Milliseconds(), d.lastEcho.Load()) {
+			// The write that stalled may already be in progress when the lid closes.
+			now := time.Now()
+			d.socket.SetWriteDeadline(d.window.deadline(d.began, now.Add(4*time.Second)))
+			d.control.SetReadDeadline(d.window.deadline(d.began, now.Add(6*time.Second)))
+		}
 		if state != prev {
 			prev = state
 			message := lidMessage(state)
@@ -303,6 +319,7 @@ func (d *capture) lidWatch() {
 				return
 			case actions <- func() {
 				if currentCapture.Load() == d {
+					d.lidState = state
 					lidLabel(message)
 				}
 			}:

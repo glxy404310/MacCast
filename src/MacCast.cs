@@ -309,7 +309,7 @@ partial class MacCast:Form,IMessageFilter {
   Directory.CreateDirectory(home);
   barHidden=File.Exists(Path.Combine(home,"bar-hidden"));
   using(Graphics g=CreateGraphics())SetScale(g.DpiX,Screen.PrimaryScreen.WorkingArea);
-  Text="MacCast 0.5.5";Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);BackColor=bg;ForeColor=ink;
+  Text="MacCast 0.5.6";Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);BackColor=bg;ForeColor=ink;
   AutoScaleMode=AutoScaleMode.None;ClientSize=new Size(S(HomeWidth),S(HomeHeight));
   StartPosition=FormStartPosition.CenterScreen;DoubleBuffered=true;
   panel.Painted=Drawn;panel.DrawFailed=DrawFailed;panel.Visible=false;Controls.Add(panel);
@@ -501,8 +501,8 @@ partial class MacCast:Form,IMessageFilter {
    int x=S(MarginX+40);
    Caption(g,"MacCast",logo,ink,new Rectangle(x,S(21),S(120),S(28)));
    x+=TextWidth(g,"MacCast",logo)+S(8);
-   Caption(g,"0.5.5",version,dim,new Rectangle(x,S(30),S(52),S(16)));
-   x+=TextWidth(g,"0.5.5",version)+S(16);
+   Caption(g,"0.5.6",version,dim,new Rectangle(x,S(30),S(52),S(16)));
+   x+=TextWidth(g,"0.5.6",version)+S(16);
    string label=direct?"直连投屏中":stream?"AirPlay 投屏中":fail!=""?"已停止":online?"AirPlay 已就绪":"正在启动";
    Color state=direct||stream?green:fail!=""?red:online?green:ochre;
    int width=TextWidth(g,label,captionFont);
@@ -570,14 +570,14 @@ partial class MacCast:Form,IMessageFilter {
   retry.Text=stream?"返回画面":"重启接收端";
   quality.Text=hd?"1080p · 切至 2K":"2K · 切至 1080p";
   copyAddr.Enabled=addr!="";
-  string controlText=!ackSupported?"旧版 Mac · 已发送控制请求，请更新到 0.5.5":ack==0?"等待 Mac 确认控制":ack==1?"Mac 已允许控制":ack==2?"Mac 已收到输入":ack==3?"Mac 光标已响应":"光标未就位，请重新点击画面";
+  string controlText=!ackSupported?"旧版 Mac · 已发送控制请求，请更新到 0.5.6":ack==0?"等待 Mac 确认控制":ack==1?"Mac 已允许控制":ack==2?"Mac 已收到输入":ack==3?"Mac 光标已响应":"光标未就位，请重新点击画面";
   status.Text=controlProblem!=""?controlProblem:step!=""?step:control?controlText:peer==""?"仅镜像 · 返回设置可配对键鼠":!access?"在 Mac 辅助功能中移除旧版，再添加新版":peer!=air?"投屏来源与配对地址不一致，已暂停控制":"点击画面开始控制 Mac";
   barSignal=controlProblem!=""||step==decodeFailure||step.StartsWith("解码失败")?coral:
    step!=""||(peer!=""&&(!access||peer!=air))?amber:control&&(!ackSupported||ack==3)?mint:barDim;
   status.ForeColor=barSignal==coral||barSignal==amber?barSignal:barInk;
   telemetry.Text=stream?StreamStats():"";
   if(status.Visible)Invalidate(new Rectangle(0,panel.Bottom,ClientSize.Width,ClientSize.Height-panel.Bottom));
-  Text="MacCast 0.5.5 · "+(stream&&barHidden&&!barForced&&!full&&!landing.Visible?"Ctrl+Alt+B 显示底栏 · ":"")+
+  Text="MacCast 0.5.6 · "+(stream&&barHidden&&!barForced&&!full&&!landing.Visible?"Ctrl+Alt+B 显示底栏 · ":"")+
    (direct?sourceName+" · "+vw+" × "+vh+" · "+codec+" · "+fps:painted?vw+" × "+vh+" · 已绘制":step!=""?step:online?"等待镜像":"接收端");
   landing.Invalidate();
  }

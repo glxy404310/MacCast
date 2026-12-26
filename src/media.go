@@ -47,15 +47,21 @@ func mirrorClient(cert tls.Certificate, host, pin string) (*tls.Conn, error) {
 	c.SetDeadline(time.Time{})
 	return c, nil
 }
-func relay(c *tls.Conn, w io.Writer) {
+// The paired receiver must not expire its independent media and control
+// reads before the sender finishes a lid transition. EOF still ends both
+// reads immediately. Only the extended-display T flag enables this budget.
+const extendedReadTimeout = lidTransition + 2*time.Second
+
+func relay(c *tls.Conn, w io.Writer, extended func()) {
 	defer c.Close()
 	if _, err := c.Write([]byte("MC3")); err != nil {
 		return
 	}
 	var head [5]byte
 	defer w.Write(packet('E', nil))
+	timeout := 10 * time.Second
 	for {
-		c.SetReadDeadline(time.Now().Add(10 * time.Second))
+		c.SetReadDeadline(time.Now().Add(timeout))
 		if _, e := io.ReadFull(c, head[:]); e != nil {
 			return
 		}
@@ -70,6 +76,10 @@ func relay(c *tls.Conn, w io.Writer) {
 		copy(data, head[:])
 		if _, e := io.ReadFull(c, data[5:]); e != nil {
 			return
+		}
+		if head[0] == 'T' && data[5+9] == 1 && timeout != extendedReadTimeout {
+			timeout = extendedReadTimeout
+			extended()
 		}
 		if _, e := w.Write(data); e != nil {
 			return

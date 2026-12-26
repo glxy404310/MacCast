@@ -7,6 +7,7 @@ import (
 	"github.com/ebitengine/purego"
 	"github.com/ebitengine/purego/objc"
 	"math"
+	"net"
 	"os"
 	"os/exec"
 	"strings"
@@ -17,8 +18,18 @@ import (
 	"unsafe"
 )
 
+type screenStream struct {
+	id      ID
+	waiting atomic.Bool
+}
+
 type capture struct {
 	lastEcho                      atomic.Int64
+	window                        lidWindow
+	lidState                      byte
+	sleepAt                       int64
+	control                       *tls.Conn
+	activity                      ID
 	hevc                          bool
 	virtual, config               ID
 	target, original              uint32
@@ -35,7 +46,8 @@ type capture struct {
 	vtStart                       time.Time
 	vtBroken                      atomic.Bool
 	socket                        *tls.Conn
-	stream                        ID
+	stream                        atomic.Pointer[screenStream]
+	recovery                      streamRecovery
 	audio                         bool
 	video                         chan []byte
 	sound                         chan []byte
@@ -64,6 +76,8 @@ type asbd struct {
 
 var (
 	currentCapture                                              atomic.Pointer[capture]
+	streamErrorDomain                                           ID
+	mirrorSource                                                func(uint32) uint32
 	directItem, soundItem, output, queue, context, rgb, options ID
 	preflight, request                                          func() bool
 	frameBuffer                                                 func(ID) ID
@@ -77,10 +91,14 @@ var (
 )
 
 func setupCapture() {
-	library("ScreenCaptureKit")
+	sck := library("ScreenCaptureKit")
+	if p := findSymbol(sck, "SCStreamErrorDomain"); p != nil {
+		streamErrorDomain = *p
+	}
 	setupVideo()
 	cm := library("CoreMedia")
 	cg := library("CoreGraphics")
+	purego.RegisterLibFunc(&mirrorSource, cg, "CGDisplayMirrorsDisplay")
 	library("CoreImage")
 	purego.RegisterLibFunc(&preflight, cg, "CGPreflightScreenCaptureAccess")
 	purego.RegisterLibFunc(&request, cg, "CGRequestScreenCaptureAccess")
@@ -148,13 +166,25 @@ func endDirect(message string) {
 		return
 	}
 	close(d.stop)
+	if message != "" && d.lidState != 0 {
+		if d.sleepAt > 0 && d.lastEcho.Load() <= d.sleepAt {
+			message = "收到系统睡眠通知 · " + message
+		} else if d.lidState == 'B' || d.lidState == 'C' || d.lidState == 'I' || d.lidState == 'W' {
+			message += " · " + lidMessage(d.lidState)
+		}
+		lidLastStop(message)
+	}
+	if d.activity != 0 {
+		call(call(cl("NSProcessInfo"), "processInfo"), "endActivity:", d.activity)
+		call(d.activity, "release")
+	}
 	if d.socket != nil {
 		d.socket.Close()
 	}
 	d.closeEncoder()
-	if d.stream != 0 {
-		call(d.stream, "stopCaptureWithCompletionHandler:", ID(0))
-		call(d.stream, "release")
+	if stream := d.stream.Swap(nil); stream != nil {
+		call(stream.id, "stopCaptureWithCompletionHandler:", ID(0))
+		call(stream.id, "release")
 	}
 	call(directItem, "setTitle:", ns("开始直连投屏"))
 	controlsNow.reset()
@@ -186,7 +216,7 @@ func directClick(_ ID, _ SEL, _ ID) {
 		return
 	}
 	if conn == nil || load("trusted") == "" {
-		notice("尚未连上 Windows", "先打开 Windows 的 MacCast 0.5.5。若已配对，请等自动连接后再点一次。")
+		notice("尚未连上 Windows", "先打开 Windows 的 MacCast 0.5.6。若已配对，请等自动连接后再点一次。")
 		return
 	}
 	if !preflight() && !request() {
@@ -200,6 +230,7 @@ func directClick(_ ID, _ SEL, _ ID) {
 		return
 	}
 	d := &capture{audio: call(soundItem, "state") != 0, video: make(chan []byte, 1), sound: make(chan []byte, 12), stop: make(chan struct{})}
+	call(lidLast, "setHidden:", true)
 	currentCapture.Store(d)
 	call(directItem, "setTitle:", ns("停止直连投屏"))
 	label("正在连接已配对的电脑…")
@@ -214,10 +245,11 @@ func directClick(_ ID, _ SEL, _ ID) {
 				return
 			}
 			if e != nil {
-				endDirect("连接失败，请确认两端均为 0.5.5")
+				endDirect("连接失败，请确认两端均已更新")
 				return
 			}
 			d.socket = c
+			d.control = conn
 			d.began = time.Now()
 			d.prepareScreen()
 			if currentCapture.Load() == d {
@@ -236,7 +268,17 @@ func directClick(_ ID, _ SEL, _ ID) {
 func (d *capture) chooseDisplay() {
 	block := objc.NewBlock(func(_ objc.Block, content, err ID) {
 		if err != 0 || content == 0 {
-			d.fail("无法读取显示器，请核对屏幕录制权限")
+			code := streamErrorCode(err)
+			actions <- func() {
+				if currentCapture.Load() != d {
+					return
+				}
+				if d.recovery.active && (code == -3814 || code == -3815) {
+					d.waitForScreen()
+					return
+				}
+				endDirect("无法读取显示器，请核对屏幕录制权限")
+			}
 			return
 		}
 		call(content, "retain")
@@ -251,6 +293,10 @@ func (d *capture) chooseDisplay() {
 	call(cl("SCShareableContent"), "getShareableContentExcludingDesktopWindows:onScreenWindowsOnly:completionHandler:", false, true, block)
 }
 func (d *capture) begin(content ID) {
+	if d.recovery.active && !d.canResume() {
+		endDirect("扩展屏恢复已取消，请开盖检查连接")
+		return
+	}
 	all := call(content, "displays")
 	var display ID
 	for i := 0; i < int(call(all, "count")); i++ {
@@ -275,6 +321,12 @@ func (d *capture) begin(content ID) {
 			return
 		}
 		endDirect("无法读取主屏幕尺寸")
+		return
+	}
+	// During a reconfiguration only the SCStream is replaced. Do not create
+	// another display, encoder, heartbeat, or fall back to sharing the desktop.
+	if d.recovery.active {
+		d.startStream(display)
 		return
 	}
 	scale := math.Min(1920/r.W, 1200/r.H)
@@ -303,6 +355,12 @@ func (d *capture) begin(content ID) {
 	d.config = cfg
 	d.cursorShown = true
 	if d.extended && d.modern && load("autolid") == "1" {
+		// Keep callbacks and heartbeats scheduled even with no visible app
+		// windows. The helper alone owns the power policy, including unplug.
+		const userInitiatedAllowingIdleSystemSleep = 0x00ffffff &^ (1 << 20)
+		d.activity = call(call(cl("NSProcessInfo"), "processInfo"), "beginActivityWithOptions:reason:",
+			uint64(userInitiatedAllowingIdleSystemSleep), ns("MacCast 2K 直连投屏"))
+		call(d.activity, "retain")
 		lidLabel(lidMessage('W'))
 		go d.lidWatch()
 	} else if load("autolid") == "1" {
@@ -320,25 +378,35 @@ func (d *capture) begin(content ID) {
 		call(cfg, "setChannelCount:", 2)
 		call(cfg, "setExcludesCurrentProcessAudio:", true)
 	}
+	d.startStream(display)
+}
+
+func (d *capture) startStream(display ID) {
 	filter := call(call(cl("SCContentFilter"), "alloc"), "initWithDisplay:excludingWindows:", display, call(cl("NSArray"), "array"))
 	defer call(filter, "release")
-	d.stream = call(call(cl("SCStream"), "alloc"), "initWithFilter:configuration:delegate:", filter, cfg, output)
-	if d.stream == 0 || call(d.stream, "addStreamOutput:type:sampleHandlerQueue:error:", output, 0, queue, ID(0))&255 == 0 {
+	id := call(call(cl("SCStream"), "alloc"), "initWithFilter:configuration:delegate:", filter, d.config, output)
+	if id == 0 {
 		endDirect("视频采集初始化失败")
 		return
 	}
-	if d.audio && call(d.stream, "addStreamOutput:type:sampleHandlerQueue:error:", output, 1, queue, ID(0))&255 == 0 {
+	stream := &screenStream{id: id}
+	stream.waiting.Store(d.recovery.active)
+	d.stream.Store(stream)
+	if call(id, "addStreamOutput:type:sampleHandlerQueue:error:", output, 0, queue, ID(0))&255 == 0 {
+		endDirect("视频采集初始化失败")
+		return
+	}
+	if d.audio && call(id, "addStreamOutput:type:sampleHandlerQueue:error:", output, 1, queue, ID(0))&255 == 0 {
 		endDirect("系统音频不可用，请先关闭声音再试")
 		return
 	}
 	ready := objc.NewBlock(func(_ objc.Block, err ID) {
 		if err != 0 {
-			fmt.Fprintf(os.Stderr, "ScreenCaptureKit startCapture failed: %q\n", errDetail(err))
-			d.fail("采集启动失败，请检查录屏权限或关闭声音重试")
+			d.streamStopped(stream, err, "采集启动失败，请检查录屏权限或关闭声音重试")
 			return
 		}
 		actions <- func() {
-			if currentCapture.Load() == d {
+			if currentCapture.Load() == d && d.stream.Load() == stream && !d.recovery.active {
 				if d.extended {
 					label("正在共享 MacCast 2K 扩展屏")
 				} else {
@@ -348,7 +416,10 @@ func (d *capture) begin(content ID) {
 		}
 	})
 	defer ready.Release()
-	call(d.stream, "startCaptureWithCompletionHandler:", ready)
+	call(id, "startCaptureWithCompletionHandler:", ready)
+	if d.recovery.active {
+		return // the recovery deadline covers both enumeration and first frame
+	}
 	time.AfterFunc(12*time.Second, func() {
 		if currentCapture.Load() == d && !d.started.Load() {
 			d.fail("未取得画面，请检查录屏权限并重新打开")
@@ -387,9 +458,13 @@ func (d *capture) writeLoop() {
 		if currentCapture.Load() != d {
 			return
 		}
-		c.SetWriteDeadline(time.Now().Add(4 * time.Second))
+		c.SetWriteDeadline(d.window.deadline(d.began, time.Now().Add(4*time.Second)))
 		if _, e := c.Write(b); e != nil {
-			d.fail("连接中断，已停止直连")
+			if err, ok := e.(net.Error); ok && err.Timeout() {
+				d.fail("画面发送超时")
+			} else {
+				d.fail("画面连接中断")
+			}
 			return
 		}
 	}
@@ -404,20 +479,77 @@ func errDetail(err ID) string {
 	detail := []rune(strings.Join(fields, " "))
 	return string(detail[:min(len(detail), 80)])
 }
-func onStopped(_ ID, _ SEL, stream, err ID) {
-	d := currentCapture.Load()
-	if d != nil && d.stream == stream {
-		if err != 0 {
-			fmt.Fprintf(os.Stderr, "ScreenCaptureKit didStopWithError: %q\n", errDetail(err))
-			d.fail("屏幕共享已中断")
+func streamErrorCode(err ID) int64 {
+	if err == 0 || streamErrorDomain == 0 || call(call(err, "domain"), "isEqualToString:", streamErrorDomain)&255 == 0 {
+		return 0
+	}
+	return objc.Send[int64](err, selector("code"))
+}
+
+func (d *capture) canResume() bool {
+	return d.virtual != 0 && d.modern && d.extended && d.started.Load() &&
+		conn == d.control && protectedLid(d.lidState) &&
+		d.window.renewable(time.Since(d.began).Milliseconds(), d.lastEcho.Load()) &&
+		uint32(call(d.virtual, "displayID")) == d.target && mirrorSource(d.target) == 0 && preflight()
+}
+
+func (d *capture) streamStopped(stream *screenStream, err ID, message string) {
+	code := streamErrorCode(err)
+	if err != 0 {
+		fmt.Fprintf(os.Stderr, "ScreenCaptureKit stopped (%d): %q\n", code, errDetail(err))
+	}
+	actions <- func() {
+		if currentCapture.Load() != d || d.stream.Load() != stream {
 			return
 		}
-		d.fail("屏幕共享已结束")
+		if !d.recovery.retry(time.Now(), d.lidState, d.canResume(), code) {
+			if code == -3817 {
+				endDirect("已在系统中停止共享")
+			} else if code != 0 {
+				endDirect(fmt.Sprintf("%s (%d)", message, code))
+			} else {
+				endDirect(message)
+			}
+			return
+		}
+		// Keep T packets, TLS and power ownership live. A delayed callback
+		// belonging to this stream can no longer tear down its replacement.
+		d.stream.Store(nil)
+		call(stream.id, "release")
+		controlsNow.reset()
+		if active {
+			controlsNow.first.arm(d.target)
+		}
+		label("扩展屏重新配置中，正在恢复画面…")
+		if d.recovery.attempts == 1 {
+			d.retries = 0
+			until := d.recovery.until
+			time.AfterFunc(time.Until(until), func() {
+				actions <- func() {
+					if currentCapture.Load() == d && d.recovery.active && d.recovery.until == until {
+						endDirect("扩展屏采集恢复超时")
+					}
+				}
+			})
+		}
+		d.waitForScreen()
+	}
+}
+
+func onStopped(_ ID, _ SEL, stream, err ID) {
+	if d := currentCapture.Load(); d != nil {
+		if s := d.stream.Load(); s != nil && s.id == stream {
+			d.streamStopped(s, err, "屏幕共享已中断")
+		}
 	}
 }
 func onSample(_ ID, _ SEL, stream, buffer ID, kind int64) {
 	d := currentCapture.Load()
-	if d == nil || d.stream != stream || buffer == 0 || !isValid(buffer) {
+	if d == nil || buffer == 0 || !isValid(buffer) {
+		return
+	}
+	s := d.stream.Load()
+	if s == nil || s.id != stream {
 		return
 	}
 	if kind == 1 {
@@ -435,6 +567,14 @@ func onSample(_ ID, _ SEL, stream, buffer ID, kind int64) {
 	pixel := frameBuffer(buffer)
 	if pixel == 0 {
 		return
+	}
+	if s.waiting.Load() && s.waiting.CompareAndSwap(true, false) {
+		actions <- func() {
+			if currentCapture.Load() == d && d.stream.Load() == s {
+				d.recovery.active = false
+				label("正在共享 MacCast 2K 扩展屏")
+			}
+		}
 	}
 	rate := d.rate.Load()
 	if d.vtBroken.Load() {

@@ -15,6 +15,10 @@ import (
 )
 
 func startTestLink(t *testing.T) (string, io.Writer, func(string)) {
+	return startTestLinkWithMedia(t, nil)
+}
+
+func startTestLinkWithMedia(t *testing.T, media io.Writer) (string, io.Writer, func(string)) {
 	t.Helper()
 	tmp := t.TempDir()
 	t.Setenv("APPDATA", tmp)
@@ -23,6 +27,7 @@ func startTestLink(t *testing.T) (string, io.Writer, func(string)) {
 		exe = "../stage/Link.exe"
 	}
 	cmd := exec.Command(exe)
+	cmd.Stderr = media
 	wr, _ := cmd.StdinPipe()
 	rd, _ := cmd.StdoutPipe()
 	if err := cmd.Start(); err != nil {
@@ -40,6 +45,53 @@ func startTestLink(t *testing.T) (string, io.Writer, func(string)) {
 	expect("LISTEN false")
 	t.Setenv("APPDATA", t.TempDir())
 	return tmp, wr, expect
+}
+
+func TestExtendedDisplayTransition(t *testing.T) {
+	// Let a real receiver sit beyond BOTH old read deadlines. The same two
+	// TLS connections must still work afterwards, without another pairing.
+	media, output := io.Pipe()
+	defer media.Close()
+	_, wr, expect := startTestLinkWithMedia(t, output)
+	cert := setup()
+	fmt.Fprintln(wr, "pair")
+	expect("PAIR")
+	c, code := dialTestLink(t, cert)
+	defer c.Close()
+	expect("CHECK " + code + " 127.0.0.1")
+	fmt.Fprintln(wr, "yes "+code)
+	s := lineReader(c)
+	if !s.Scan() || s.Text() != "OK" || !s.Scan() || s.Text() != "ping" {
+		t.Fatal("no pairing probe")
+	}
+	send(c, "pong")
+	expect("ON 127.0.0.1")
+	v, err := mirrorClient(cert, "127.0.0.1", fingerprint(c.ConnectionState()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v.Close()
+	probe := packet('T', []byte{1, 0, 0, 0, 0, 0, 0, 0, 60, 1})
+	check := func() {
+		t.Helper()
+		if _, err := v.Write(probe); err != nil {
+			t.Fatal(err)
+		}
+		buf := make([]byte, len(probe))
+		if _, err := io.ReadFull(media, buf); err != nil || string(buf) != string(probe) {
+			t.Fatalf("lost media during lid transition: %x %v", buf, err)
+		}
+	}
+	check()
+	time.Sleep(10500 * time.Millisecond)
+	send(c, "access")
+	expect("access")
+	check()
+	fmt.Fprintln(wr, "stopvideo")
+	var end [5]byte
+	if _, err := io.ReadFull(media, end[:]); err != nil || end != [5]byte{'E'} {
+		t.Fatalf("explicit disconnect ignored: %x %v", end, err)
+	}
 }
 
 func dialTestLink(t *testing.T, cert tls.Certificate) (*tls.Conn, string) {
