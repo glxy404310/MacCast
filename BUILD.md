@@ -1,4 +1,4 @@
-# MacCast 0.5.2 复现说明
+# MacCast 0.5.5 复现说明
 
 目录中包含 GPLv3 的 MacCast 工程、上游 UxPlay 1.74 实验版快照和构建时应用修改的 src/build_engine.py。键鼠由独立的 Link.exe 和 Mac 菜单栏应用处理。两端交换键鼠消息及可选纯文本。主动开启直连时另传画面和可选系统声音。没有文件传输模块。
 
@@ -12,10 +12,15 @@ python src/stage.py
 .\build.ps1
 Set-Location src
 go build -trimpath -ldflags '-s -w' -o ../stage/Link.exe .
-go test -v -timeout 20s . ./cmd/lid
+go build -trimpath -ldflags '-s -w -X main.port=47913' -o ../qa03/Link.exe .
+$env:MC_TEST_LINK='../qa03/Link.exe'
+$env:MC_TEST_PORT='47913'
+go test -v -count=1 -timeout 30s . ./cmd/lid
+go vet . ./cmd/lid
 $env:GOOS='darwin'
 $env:GOARCH='arm64'
 $env:CGO_ENABLED='0'
+go vet . ./cmd/lid
 go build -trimpath -ldflags '-s -w' -o ../MacCast.app/Contents/Resources/MacCastLid ./cmd/lid
 $digest=(Get-FileHash ../MacCast.app/Contents/Resources/MacCastLid).Hash.ToLowerInvariant()
 go build -trimpath -ldflags "-s -w -X main.lidDigest=$digest" -o ../MacCast.app/Contents/MacOS/MacCast .
@@ -36,7 +41,7 @@ $env:MC_TEST_H264='1'
 Start-Process -FilePath "$pwd\stage\MacCast.exe" -ArgumentList '--pattern' -WindowStyle Hidden -Wait
 ```
 
-0.5 的 macOS 客户端通过 ScreenCaptureKit 捕获所选屏幕和可选系统音频。media.go 对应独立的 TLS 1.3 媒体连接，使用相同端口、双方已配对公钥及控制连接的对端地址。启动由 Mac 菜单控制，退出、撤销信任或断开控制通道都会停止共享。直连优先协商 maccast/5，使用 VideoToolbox 低延迟 H.264 或可选 HEVC，扩展屏目标 120 FPS。Windows 通过 D3D11VA 和视频处理器提交到交换链。保留 maccast/4 H.264、maccast/3 JPEG 和 GDI 回退。T 包包含单调时间戳、帧率上限和模式，接收端以控制通道回传时间戳和绘制过载标记。build.ps1 同时用 MSYS2 GCC 构建 src/native/view.c，依赖同目录下的 FFmpeg 运行库。Windows 接收端通过 Link.exe 的独立二进制管道消费图像与音频，Media.cs 负责绘制和播放。MacCast-M4-0.5.2.zip 在 Mac 解压。
+0.5 的 macOS 客户端通过 ScreenCaptureKit 捕获所选屏幕和可选系统音频。media.go 对应独立的 TLS 1.3 媒体连接，使用相同端口、双方已配对公钥及控制连接的对端地址。启动由 Mac 菜单控制，退出、撤销信任或断开控制通道都会停止共享。直连优先协商 maccast/5，使用 VideoToolbox 低延迟 H.264 或可选 HEVC，扩展屏目标 120 FPS。Windows 通过 D3D11VA 和视频处理器提交到交换链。保留 maccast/4 H.264、maccast/3 JPEG 和 GDI 回退。T 包包含单调时间戳、帧率上限和模式，接收端以控制通道回传时间戳和绘制过载标记。build.ps1 同时用 MSYS2 GCC 构建 src/native/view.c，依赖同目录下的 FFmpeg 运行库。Windows 接收端通过 Link.exe 的独立二进制管道消费图像与音频，Media.cs 负责绘制和播放。MacCast-M4-0.5.4.zip 在 Mac 解压。
 
 扩展屏使用非公开 CGVirtualDisplay 接口。仅在 Mac 主动选择扩展屏并开始直连后临时创建，断连释放。实现参考接口说明 https://github.com/go-macos/virtualdisplay 。请在真实 Mac 上确认屏幕枚举、授权、鼠标偏移和动态采集速率。
 
@@ -55,6 +60,18 @@ $env:MC_TEST_LINK='../qa03/Link.exe'
 $env:MC_TEST_PORT='47863'
 go test -timeout 38s -count=1 -v .
 ~~~
+
+## 0.5.5
+
+Windows 接收端重构为 Microsoft Fluent 2 浅色设置页与深色投屏底栏，移除渐变设备插画，新增本机地址一键复制、自动刷新、首页断开直连、Fluent Toggle 开关及连续绘制失败时的 D3D11/解码器重建恢复。Mac 菜单栏按功能分为五组并补齐权限标题去重与采集错误日志。合盖助手（`MacCastLid`）新增无副作用 `'S'` 只读探针、会话期 `SleepDisabled` 周期复检、与 LidAwake 等第三方工具的写冲突识别（`'C'`）与恢复防崩溃循环，以及安装脚本 `launchctl enable` 与错误回显；`.app` 打包使用 `rcodesign` 生成完整本地 ad-hoc 包级签名（含 `_CodeSignature/CodeResources` 与回写后的 `MacCastLid` SHA-256）。
+
+## 0.5.4
+
+控制通道在首次确认后等待 Mac 回应再保存信任。配对测试使用独立端口与临时配置。打包时验证主程序和合盖助手的 arm64 Mach-O、临时签名页及嵌入的助手 SHA-256。实机还需检查跨屏 DPI、菜单展开期间的保活、首击与键盘、合盖授权及断连恢复。
+
+## 0.5.3
+
+Mac 在控制连接上声明 cursor_stream 能力。支持该能力时 Windows 直连发送 focus_cursor，Mac 保持采集原生光标，Windows 仅在控制画面内隐藏本地指针。旧版接收端仍发送 focus。qa03 联调覆盖新版 H.264、旧版 HEVC 和 JPEG。实机验收时请在扩展屏和主屏镜像分别测试首次点击、移动到文本框、拖出窗口、切回 Windows 和断开投屏。
 
 ## 0.5.2
 

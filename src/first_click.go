@@ -2,6 +2,7 @@ package main
 
 import (
 	"math"
+	"strings"
 	"time"
 )
 
@@ -22,7 +23,15 @@ type firstClick struct {
 func (g *firstClick) arm(target uint32) { *g = firstClick{target: target} }
 func (g *firstClick) waiting() bool     { return len(g.pending) > 0 }
 func (g *firstClick) hold(msg string) bool {
-	if len(g.pending) >= 256 || len(msg) > 40 {
+	if len(msg) > 40 {
+		return false
+	}
+	n := len(g.pending)
+	if strings.HasPrefix(msg, "m ") && n > 0 && strings.HasPrefix(g.pending[n-1], "m ") {
+		g.pending[n-1] = msg
+		return true
+	}
+	if n >= 256 {
 		return false
 	}
 	g.pending = append(g.pending, msg)

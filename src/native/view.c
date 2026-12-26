@@ -6,20 +6,22 @@
 #include <libavutil/imgutils.h>
 #include <libswscale/swscale.h>
 #define EXPORT __declspec(dllexport)
-typedef struct {AVCodecContext *av; AVFrame *frame; AVPacket *pkt; SwsContext *sws; int kind;} MC;
+typedef struct {AVCodecContext *av; AVFrame *frame,*next; AVPacket *pkt; SwsContext *sws; int kind;} MC;
+static SwsContext *readback_sws; // mc_draw and mc_reset run on the UI thread.
 #include "gpu.h"
 typedef struct {BITMAPINFO info; uint8_t *rgb;AVFrame *surface;} Image;
 EXPORT void mc_free(MC *mc){
  if(!mc)return;
  sws_free_context(&mc->sws);avcodec_free_context(&mc->av);
- av_frame_free(&mc->frame);av_packet_free(&mc->pkt);free(mc);
+ av_frame_free(&mc->frame);av_frame_free(&mc->next);av_packet_free(&mc->pkt);free(mc);
 }
 EXPORT MC *mc_open(int codec){
  const AVCodec *dec=avcodec_find_decoder(codec=='H'?AV_CODEC_ID_H264:codec=='X'?AV_CODEC_ID_HEVC:AV_CODEC_ID_MJPEG);
  if(!dec)return NULL;
  MC *m=calloc(1,sizeof(*m));if(!m)return NULL;
  m->av=avcodec_alloc_context3(dec);m->frame=av_frame_alloc();m->pkt=av_packet_alloc();m->kind=codec;
- if(!m->av||!m->pkt||!m->frame){mc_free(m);return NULL;}
+ m->next=av_frame_alloc();
+ if(!m->av||!m->pkt||!m->frame||!m->next){mc_free(m);return NULL;}
  if(codec=='H'||codec=='X')try_hardware(m->av);
  m->av->max_pixels=4096*4096;
  m->av->flags|=AV_CODEC_FLAG_LOW_DELAY;
@@ -48,17 +50,34 @@ static Image *convert(AVFrame*f,SwsContext **sws,int jpeg){
  
  return im;
 }
+static int drain_frames(MC *m){
+ for(;;){
+  AVFrame *next=m->next;
+  int ret=avcodec_receive_frame(m->av,next);
+  if(ret==AVERROR(EAGAIN))return 0;
+  if(ret<0)return ret;
+  if(next->width<2||next->height<2||next->width>4096||next->height>4096){
+   av_frame_unref(next);
+   return AVERROR_INVALIDDATA;
+  }
+  av_frame_unref(m->frame);
+  av_frame_move_ref(m->frame,next);
+ }
+}
 EXPORT Image *mc_next(MC*m,const unsigned char* bytes,int size,int *width,int *height){
  if(!m||size<=0||size>(8<<20))return NULL;
  AVPacket *p=m->pkt;AVFrame *f=m->frame;
  av_packet_unref(p);av_frame_unref(f);
  if(av_new_packet(p,size)<0)return NULL;
  memcpy(p->data,bytes,size);
- int ret=avcodec_send_packet(m->av,p);av_packet_unref(p);
- if(ret<0||avcodec_receive_frame(m->av,f)<0)return NULL;
- int w=f->width,h=f->height;
- if(w<2||h<2||w>4096||h>4096)return NULL;
- *width=w;*height=h;
+ int ret=avcodec_send_packet(m->av,p);
+ if(ret==AVERROR(EAGAIN)){
+  ret=drain_frames(m);
+  if(ret>=0)ret=avcodec_send_packet(m->av,p);
+ }
+ av_packet_unref(p);
+ if(ret<0||drain_frames(m)<0||!f->width)return NULL;
+ *width=f->width;*height=f->height;
  if(f->format==AV_PIX_FMT_D3D11){
   Image *im=calloc(1,sizeof(Image));
   if(im&&!(im->surface=av_frame_clone(f))){free(im);return NULL;}
@@ -73,13 +92,13 @@ EXPORT int mc_present(Image*im,HWND wnd,int w,int h){
 EXPORT int mc_draw(Image* im,HDC dc,int cw,int ch){
  if(!im||!dc||cw<1||ch<1)return 0;
  if(im->surface){
-  AVFrame *readback=av_frame_alloc();SwsContext *converter=NULL; Image *copy=NULL;
+  AVFrame *readback=av_frame_alloc();Image *copy=NULL;
   if(readback&&av_hwframe_transfer_data(readback,im->surface,0)>=0){
    readback->colorspace=im->surface->colorspace;readback->color_range=im->surface->color_range;
-   copy=convert(readback,&converter,0);
+   copy=convert(readback,&readback_sws,0);
   }
   int result=copy?mc_draw(copy,dc,cw,ch):0;
-  mc_release(copy);sws_free_context(&converter);av_frame_free(&readback);
+  mc_release(copy);av_frame_free(&readback);
   return result;
  }
  int iw=im->info.bmiHeader.biWidth,ih=-im->info.bmiHeader.biHeight;

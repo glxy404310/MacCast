@@ -3,13 +3,17 @@ package main
 import (
 	"crypto/tls"
 	"encoding/binary"
+	"fmt"
 	"github.com/ebitengine/purego"
 	"github.com/ebitengine/purego/objc"
 	"math"
+	"os"
 	"os/exec"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 	"unsafe"
 )
 
@@ -127,7 +131,7 @@ func menuTitle() string {
 }
 func soundClick(_ ID, _ SEL, _ ID) {
 	if currentCapture.Load() != nil {
-		dialog("请先停止直连投屏", "停止后再切换声音，下一次直连时生效。", "好", false)
+		notice("请先停止直连投屏", "停止后再切换声音，下一次直连时生效。")
 		return
 	}
 	if call(soundItem, "state") == 0 {
@@ -160,6 +164,8 @@ func endDirect(message string) {
 	clipboard = false
 	if message != "" {
 		label(message)
+	} else if conn != nil {
+		notifyAccess()
 	} else {
 		label("已停止直连投屏")
 	}
@@ -180,7 +186,7 @@ func directClick(_ ID, _ SEL, _ ID) {
 		return
 	}
 	if conn == nil || load("trusted") == "" {
-		dialog("尚未连上 Windows", "先打开 Windows 的 MacCast 0.5。若已配对，请等自动连接后再点一次。", "知道了", false)
+		notice("尚未连上 Windows", "先打开 Windows 的 MacCast 0.5.5。若已配对，请等自动连接后再点一次。")
 		return
 	}
 	if !preflight() && !request() {
@@ -197,7 +203,7 @@ func directClick(_ ID, _ SEL, _ ID) {
 	currentCapture.Store(d)
 	call(directItem, "setTitle:", ns("停止直连投屏"))
 	label("正在连接已配对的电脑…")
-	host, pin := load("host"), load("trusted")
+	host, pin := connectedHost, load("trusted")
 	go func() {
 		c, e := mirrorClient(cert, host, pin)
 		actions <- func() {
@@ -208,7 +214,7 @@ func directClick(_ ID, _ SEL, _ ID) {
 				return
 			}
 			if e != nil {
-				endDirect("连接失败，请确认两端均为 0.5")
+				endDirect("连接失败，请确认两端均为 0.5.5")
 				return
 			}
 			d.socket = c
@@ -281,6 +287,12 @@ func (d *capture) begin(content ID) {
 		w, h = 2560, 1440
 		d.extended = true
 	}
+	if w < 2 {
+		w = 2
+	}
+	if h < 2 {
+		h = 2
+	}
 	fps := d.limit
 	if !((d.modern || d.socket.ConnectionState().NegotiatedProtocol == mediaFast) && call(compatibleItem, "state") == 0 && d.openEncoder(w, h)) {
 		fps = 30
@@ -321,6 +333,7 @@ func (d *capture) begin(content ID) {
 	}
 	ready := objc.NewBlock(func(_ objc.Block, err ID) {
 		if err != 0 {
+			fmt.Fprintf(os.Stderr, "ScreenCaptureKit startCapture failed: %q\n", errDetail(err))
 			d.fail("采集启动失败，请检查录屏权限或关闭声音重试")
 			return
 		}
@@ -346,19 +359,29 @@ func (d *capture) writeLoop() {
 	t := time.NewTicker(250 * time.Millisecond)
 	defer t.Stop()
 	c := d.socket
+	probe := func() []byte {
+		if d.modern && d.started.Load() {
+			return d.probe()
+		}
+		return packet('P', nil)
+	}
 	for {
 		var b []byte
+		// Give a due echo probe priority even when both media queues stay full.
 		select {
 		case <-d.stop:
 			return
-		case b = <-d.sound:
-		case b = <-d.video:
-			d.sending.Store(false)
 		case <-t.C:
-			if d.modern && d.started.Load() {
-				b = d.probe()
-			} else {
-				b = packet('P', nil)
+			b = probe()
+		default:
+			select {
+			case <-d.stop:
+				return
+			case <-t.C:
+				b = probe()
+			case b = <-d.sound:
+			case b = <-d.video:
+				d.sending.Store(false)
 			}
 		}
 		if currentCapture.Load() != d {
@@ -371,9 +394,24 @@ func (d *capture) writeLoop() {
 		}
 	}
 }
+func errDetail(err ID) string {
+	if err == 0 {
+		return ""
+	}
+	fields := strings.FieldsFunc(str(call(err, "localizedDescription")), func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.IsControl(r)
+	})
+	detail := []rune(strings.Join(fields, " "))
+	return string(detail[:min(len(detail), 80)])
+}
 func onStopped(_ ID, _ SEL, stream, err ID) {
 	d := currentCapture.Load()
 	if d != nil && d.stream == stream {
+		if err != 0 {
+			fmt.Fprintf(os.Stderr, "ScreenCaptureKit didStopWithError: %q\n", errDetail(err))
+			d.fail("屏幕共享已中断")
+			return
+		}
 		d.fail("屏幕共享已结束")
 	}
 }

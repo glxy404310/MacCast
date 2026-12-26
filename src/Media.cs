@@ -40,7 +40,10 @@ sealed class Speaker:IDisposable{
   if(queued[at]&&(Marshal.ReadInt32(p,24)&1)==0)return;
   Marshal.Copy(data,0,IntPtr.Add(p,Header),data.Length);
   Marshal.WriteInt32(p,8,data.Length);
-  if(waveOutWrite(h,p,Header)==0){queued[at]=true;at=(at+1)%N;}
+  const int WAVERR_STILLPLAYING=33;
+  int result=waveOutWrite(h,p,Header);
+  if(result==0){queued[at]=true;at=(at+1)%N;}
+  else if(result!=WAVERR_STILLPLAYING)Dispose();
  }
  public void Dispose(){
   if(!Ready)return;
@@ -78,6 +81,7 @@ sealed class Shot:IDisposable{
  }
  IntPtr picture;
  public int Width,Height;
+ public int Epoch;
  public string Codec;
  public bool shown,hw;
  public bool Present(IntPtr window,int w,int h){return hw&&window!=IntPtr.Zero&&mc_present(picture,window,w,h)>0;}
@@ -89,103 +93,149 @@ sealed class Shot:IDisposable{
 }
 
 partial class MacCast{
- bool direct;
+ bool direct,directExtended;
+ int drawFails,resetDecoder;
  int directFrames,received,baseRx,baseDraw,gpuFrames;
  bool localCursor,overloaded;
  string sourceName="直连";
  void EchoMedia(byte[] data,int epoch){
   if(epoch!=networkEpoch||!direct||closed)return;
-  if(!localCursor){localCursor=true;ShowCursorAgain();}
-  sourceName=(data[9]==1?"扩展屏":"镜像")+" · 上限 "+data[8];
+  // Older maccast/5 senders remove the Mac cursor on focus.
+  if(!streamCursorSupported&&!localCursor){localCursor=true;ShowCursorAgain();}
+  directExtended=data[9]==1;
+  sourceName=(directExtended?"扩展屏":"镜像")+" · 上限 "+data[8];
   Send("rate "+BitConverter.ToInt64(data,0)+" "+(overloaded?"1":"0"));
  }
  Stopwatch metric=new Stopwatch();
  string fps="采样中",codec="";
+ string drawRate="采样中";
+ string DirectTitle(){
+  if(directExtended)return "正在共享 2K 扩展屏";
+  return sourceName=="直连"?"正在直连投屏":"正在镜像 Mac 主屏";
+ }
+ string StreamStats(){
+  string size=vw+" × "+vh;
+  if(!direct)return "AirPlay · "+size;
+  return (directExtended?"扩展屏":sourceName=="直连"?"直连":"镜像")+" · "+size+" · "+codec+" · "+drawRate;
+ }
  void SampleRates(){
   double seconds=metric.Elapsed.TotalSeconds;
   if(!direct||seconds<1)return;
   int total=Volatile.Read(ref received);
-  overloaded=panel.Visible&&WindowState!=FormWindowState.Minimized&&total-baseRx>35&&(directFrames-baseDraw)*100<(total-baseRx)*84;
-  fps=String.Format("接收 {0:0}  /  绘制 {1:0} FPS",(total-baseRx)/seconds,(directFrames-baseDraw)/seconds);
+  overloaded=panel.Visible&&WindowState!=FormWindowState.Minimized&&total-baseRx>=15&&(directFrames-baseDraw)*100<(total-baseRx)*84;
+  drawRate=String.Format("{0:0} FPS",(directFrames-baseDraw)/seconds);
+  fps=String.Format("接收 {0:0} / 绘制 {1}",(total-baseRx)/seconds,drawRate);
   baseRx=total;baseDraw=directFrames;metric.Restart();RefreshState();
  }
- int networkEpoch;
+ int networkEpoch,directEpoch;
+ volatile int misses;
+ const string decodeFailure="解码失败，请在 Mac 停止投屏并勾选 JPEG 兼容模式";
  Shot pending;
  int posted;
  void Enqueue(Shot shot,int epoch){
+  shot.Epoch=epoch;
   Shot prev=Interlocked.Exchange(ref pending,shot);
   if(prev!=null)prev.Dispose();
   if(Interlocked.Exchange(ref posted,1)==0)UI(()=>{
    Interlocked.Exchange(ref posted,0);
    Shot next=Interlocked.Exchange(ref pending,null);
    if(next==null)return;
-   if(peer==""||epoch!=networkEpoch||closed){next.Dispose();return;}
+   if(peer==""||next.Epoch!=Volatile.Read(ref networkEpoch)||closed){next.Dispose();return;}
    DirectFrame(next);
   });
  }
  void DirectFrame(Shot next){
+  if(direct&&directEpoch!=next.Epoch)EndDirect();
   bool first=!direct;
   if(first){
-   Release();Process old=engine;engine=null;Kill(old);
-   direct=true;online=false;air=peer;step=pin=fail="";painted=false;stream=true;
-   gpuFrames=0;localCursor=overloaded=false;sourceName="直连";baseRx=Volatile.Read(ref received);baseDraw=directFrames=0;fps="采样中";metric.Restart();SetThreadExecutionState(0x80000003);
+   Release();StopEngine();
+   directExtended=false;drawFails=0;
+   direct=true;directEpoch=next.Epoch;online=false;air=peer;step=pin=fail="";painted=false;stream=true;
+   gpuFrames=0;localCursor=overloaded=false;sourceName="直连";baseRx=Volatile.Read(ref received);baseDraw=directFrames=0;fps=drawRate="采样中";metric.Restart();SetThreadExecutionState(0x80000003);
   }
   vw=next.Width;vh=next.Height;codec=next.Codec;
   panel.Replace(next);
   if(first){ShowLanding(false);Reveal();}
   if(panel.Visible&&next.hw&&next.Present(panel.Handle,panel.Width,panel.Height)){
    gpuFrames++;codec+=" GPU";
-   if(!next.shown){next.shown=true;Drawn();}
+   Drawn(next);
   }else{
    if(next.hw)codec+=" 硬解";
    panel.Invalidate();if(panel.Visible)panel.Update();
   }
  }
- void Drawn(){
+ void DrawFailed(){
   if(!direct)return;
-  directFrames++;
-  if(!painted){painted=true;RefreshState();}
+  // Retry in batches so the replacement decoder can produce frames.
+  if(++drawFails%3==0){
+   Shot.mc_reset();
+   Interlocked.Exchange(ref resetDecoder,1);
+  }
+  if(drawFails>=5&&step!=decodeFailure){step=decodeFailure;RefreshState();}
  }
- void EndDirect(){
+ void Drawn(Shot shot){
   if(!direct)return;
-  direct=localCursor=overloaded=false;panel.Replace(null);Shot.mc_reset();EndStream();
-  if(!closed)StartEngine();
+  drawFails=0;
+  if(!shot.shown){shot.shown=true;directFrames++;}
+  bool recovered=misses==0&&step==decodeFailure;
+  if(recovered)step="";
+  if(!painted||recovered){painted=true;RefreshState();}
  }
- void ReadMedia(Stream pipe){
-  Speaker speaker=null;Shot.Decoder decoder=new Shot.Decoder();int misses=0;
+ void EndDirect(string reason=""){
+  if(direct){
+   direct=directExtended=localCursor=overloaded=false;drawFails=0;
+   Interlocked.Exchange(ref resetDecoder,0);
+   panel.Replace(null);Shot.mc_reset();EndStream();
+   if(!closed&&!preview)StartEngine();
+  }
+  if(reason!=""){step=reason;RefreshState();}
+ }
+ void ReadMedia(Stream pipe,Process owner){
+  Speaker speaker=null;Shot.Decoder decoder=new Shot.Decoder();misses=0;
+  Stopwatch retryAudio=new Stopwatch();
+  string reason="";bool sawMedia=false;
   try{
    using(BinaryReader r=new BinaryReader(pipe)){
     while(!closed){
      byte type=r.ReadByte();int n=r.ReadInt32();
      if(type=='E'&&n==0){
       if(speaker!=null){speaker.Dispose();speaker=null;}
-      decoder.Dispose();misses=0;Interlocked.Increment(ref networkEpoch);
-      UI(()=>EndDirect());continue;
+      decoder.Dispose();misses=0;sawMedia=false;retryAudio.Reset();
+      int ended=Interlocked.Increment(ref networkEpoch)-1;
+      UI(()=>{if(link==owner&&direct&&directEpoch==ended)EndDirect();});continue;
      }
+     sawMedia=true;
      if(type=='T'&&n==10){
-      byte[] mark=r.ReadBytes(n);if(mark.Length!=n)break;
+      byte[] mark=r.ReadBytes(n);if(mark.Length!=n)throw new EndOfStreamException();
       int epoch=networkEpoch;UI(()=>EchoMedia(mark,epoch));continue;
      }
      if(n<=0||(type=='A'?(n>65536||n%4!=0):((type!='V'&&type!='H'&&type!='X')||n>8388608)))throw new InvalidDataException();
-     byte[] bytes=r.ReadBytes(n);if(bytes.Length!=n)break;
+     byte[] bytes=r.ReadBytes(n);if(bytes.Length!=n)throw new EndOfStreamException();
      if(type=='A'){
-      if(speaker==null)speaker=new Speaker();
+      if(speaker==null||!speaker.Ready){
+       if(retryAudio.IsRunning&&retryAudio.ElapsedMilliseconds<2500)continue;
+       retryAudio.Restart();
+       if(speaker!=null)speaker.Dispose();
+       speaker=new Speaker();
+      }
       speaker.Add(bytes);continue;
      }
      Interlocked.Increment(ref received);
+     if(Interlocked.Exchange(ref resetDecoder,0)!=0)decoder.Dispose();
      Shot shot=decoder.Decode(type,bytes);
      if(shot==null){
-      if(++misses==5)UI(()=>{step="解码失败，请在 Mac 停止投屏并勾选 JPEG 兼容模式";RefreshState();});
+      if(++misses==5)UI(()=>{if(link==owner&&misses>=5){step=decodeFailure;RefreshState();}});
       continue;
      }
      misses=0;Enqueue(shot,networkEpoch);
     }
    }
-  }catch(IOException){}catch(ObjectDisposedException){}
-   catch(Exception){UI(()=>{step="直连中断，请重新连接";RefreshState();});}
+  }catch(Exception ex){
+   if(!closed&&(sawMedia||!(ex is EndOfStreamException))){reason="直连中断，请重新连接";Debug.WriteLine(ex);}
+  }
   finally{
    decoder.Dispose();if(speaker!=null)speaker.Dispose();
-   UI(()=>EndDirect());
+   UI(()=>{if(link==owner)EndDirect(reason);});
   }
  }
 }

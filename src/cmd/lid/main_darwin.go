@@ -115,7 +115,9 @@ func powered() bool {
 }
 func display(on bool) {
 	if on && assertion == 0 {
-		createAssertion(prevent, 255, reason, &assertion)
+		if createAssertion(prevent, 255, reason, &assertion) != 0 {
+			assertion = 0
+		}
 	}
 	if !on && assertion != 0 {
 		releaseAssertion(assertion)
@@ -131,7 +133,8 @@ func match(c *net.UnixConn, digest string) bool {
 		return false
 	}
 	var pid int
-	if raw.Control(func(fd uintptr) { pid, _ = syscall.GetsockoptInt(int(fd), 0, 2) }) != nil || pid <= 0 {
+	err := raw.Control(func(fd uintptr) { pid, e = syscall.GetsockoptInt(int(fd), 0, 2) })
+	if err != nil || e != nil || pid <= 0 {
 		return false
 	}
 	var buf [4096]byte
@@ -160,23 +163,37 @@ func match(c *net.UnixConn, digest string) bool {
 	}
 	return hex.EncodeToString(h.Sum(nil)) == digest
 }
-func serve(c *net.UnixConn, l *lease, digest string) {
+
+// Only a heartbeat session needs to restore power settings on disconnect.
+func serve(c *net.UnixConn, l *lease, digest string) bool {
 	defer c.Close()
 	if !match(c, digest) {
-		return
+		return false
 	}
 	var b [1]byte
+	heartbeat := false
 	for {
-		c.SetReadDeadline(time.Now().Add(5 * time.Second))
-		if _, e := io.ReadFull(c, b[:]); e != nil || b[0] != 'H' {
-			return
+		c.SetReadDeadline(time.Now().Add(8 * time.Second))
+		if _, e := io.ReadFull(c, b[:]); e != nil {
+			break
 		}
+		if !heartbeat && b[0] == 'S' {
+			b[0] = l.probe(powered())
+			c.SetWriteDeadline(time.Now().Add(time.Second))
+			c.Write(b[:])
+			return false
+		}
+		if b[0] != 'H' {
+			break
+		}
+		heartbeat = true
 		b[0] = l.update(powered())
 		c.SetWriteDeadline(time.Now().Add(time.Second))
 		if _, e := c.Write(b[:]); e != nil || b[0] == 'E' {
-			return
+			break
 		}
 	}
+	return heartbeat
 }
 func run() error {
 	if os.Geteuid() != 0 || len(os.Args) != 3 || len(os.Args[2]) != 64 {
@@ -186,11 +203,15 @@ func run() error {
 	if e != nil || uid < 1 {
 		return errors.New("invalid uid")
 	}
-	l := lease{powerOps: powerOps{get, set, mark, display}}
+	l := lease{powerOps: powerOps{
+		read: get, set: set, mark: mark, display: display,
+		pause: func() { time.Sleep(150 * time.Millisecond) },
+		note:  func(s string) { fmt.Fprintln(os.Stderr, s) },
+	}}
 	if _, e := os.Lstat(marker); e == nil {
 		l.owned = true
 		if err := l.restore(); err != nil {
-			return err
+			fmt.Fprintln(os.Stderr, "startup restore:", err)
 		}
 	} else if !os.IsNotExist(e) {
 		return e
@@ -228,10 +249,12 @@ func run() error {
 			return e
 		}
 		cancel := context.AfterFunc(ctx, func() { c.Close() })
-		serve(c, &l, os.Args[2])
+		heartbeat := serve(c, &l, os.Args[2])
 		cancel()
-		if err := l.restore(); err != nil {
-			return err
+		if heartbeat {
+			if err := l.restore(); err != nil {
+				return err
+			}
 		}
 		if ctx.Err() != nil {
 			return nil

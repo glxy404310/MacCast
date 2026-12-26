@@ -7,11 +7,17 @@ import (
 
 var virtualItem, mirrorItem, smoothItem, hevcItem ID
 
+func syncOptionItems() {
+	jpeg := call(compatibleItem, "state") != 0
+	call(hevcItem, "setEnabled:", !jpeg)
+	call(smoothItem, "setEnabled:", !jpeg && call(mirrorItem, "state") == 0)
+}
 func changeMode(_ ID, _ SEL, item ID) {
 	if currentCapture.Load() != nil {
-		dialog("请先停止直连投屏", "停止后选择模式，再开始直连。", "好", false)
+		notice("请先停止直连投屏", "停止后选择模式，再开始直连。")
 		return
 	}
+	defer syncOptionItems()
 	if item == hevcItem {
 		if call(item, "state") == 0 {
 			save("hevc", "1")

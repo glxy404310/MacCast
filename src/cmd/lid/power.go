@@ -10,16 +10,20 @@ type powerOps struct {
 	set     func(bool) error
 	mark    func(bool) error
 	display func(bool)
+	pause   func()
+	note    func(string)
 }
 type lease struct {
 	powerOps
-	owned, active bool
+	owned, active       bool
+	checkEvery, beats   int
+	reapplied, conflict bool
 }
 
 func readStatus(s string) (bool, error) {
 	found := false
 	for _, line := range strings.Split(s, "\n") {
-		if strings.Contains(line, "System-wide power settings:") {
+		if strings.Contains(line, "System-wide power settings:") || strings.Contains(line, "Currently in use:") {
 			found = true
 		}
 		f := strings.Fields(line)
@@ -36,7 +40,30 @@ func readStatus(s string) (bool, error) {
 	}
 	return false, errors.New("unknown power settings")
 }
+func (l *lease) probe(ac bool) byte {
+	disabled, err := l.read()
+	switch {
+	case err != nil:
+		return 'E'
+	case disabled:
+		return 'p'
+	case !ac:
+		return 'b'
+	default:
+		return 'R'
+	}
+}
+
+func (l *lease) release() error {
+	if err := l.mark(false); err != nil {
+		return err
+	}
+	l.owned = false
+	return nil
+}
+
 func (l *lease) restore() error {
+	l.beats, l.reapplied, l.conflict = 0, false, false
 	if l.active {
 		l.display(false)
 		l.active = false
@@ -44,19 +71,37 @@ func (l *lease) restore() error {
 	if !l.owned {
 		return nil
 	}
-	if err := l.set(false); err != nil {
-		return err
+	for attempt := 0; attempt < 2; attempt++ {
+		if attempt > 0 && l.pause != nil {
+			l.pause()
+		}
+		if err := l.set(false); err != nil {
+			return err
+		}
+		disabled, err := l.read()
+		if err != nil {
+			return err
+		}
+		if !disabled {
+			return l.release()
+		}
 	}
-	disabled, err := l.read()
-	if err != nil || disabled {
-		return errors.New("restore not confirmed")
+	if l.note != nil {
+		l.note("SleepDisabled still 1 after two successful restores; another utility may be enforcing it")
 	}
-	if err = l.mark(false); err != nil {
-		return err
-	}
-	l.owned = false
-	return nil
+	return l.release()
 }
+
+func (l *lease) yieldConflict() byte {
+	l.display(false)
+	l.active = false
+	l.conflict = true
+	if l.release() != nil {
+		return 'E'
+	}
+	return 'C'
+}
+
 func (l *lease) update(ac bool) byte {
 	if !ac {
 		if l.restore() != nil {
@@ -64,29 +109,52 @@ func (l *lease) update(ac bool) byte {
 		}
 		return 'B'
 	}
-	if !l.active {
-		if l.owned && l.restore() != nil {
-			return 'E'
-		}
-		disabled, e := l.read()
-		if e != nil {
+	if l.conflict {
+		return 'C'
+	}
+	if l.checkEvery <= 0 {
+		l.checkEvery = 4
+	}
+	if l.active {
+		l.beats++
+	} else if l.owned && l.restore() != nil {
+		return 'E'
+	}
+	if !l.active || l.beats >= l.checkEvery {
+		l.beats = 0
+		disabled, err := l.read()
+		if err != nil {
 			return 'E'
 		}
 		if !disabled {
-			// Write the root-only recovery record before changing any power setting.
-			if l.mark(true) != nil {
-				return 'E'
+			if l.owned {
+				// Allow one repair per session, then stop competing with another writer.
+				if l.reapplied {
+					return l.yieldConflict()
+				}
+				l.reapplied = true
+			} else {
+				// Persist recovery ownership before the first power change.
+				if l.mark(true) != nil {
+					return 'E'
+				}
+				l.owned = true
 			}
-			l.owned = true
 			if l.set(true) != nil {
 				l.restore()
 				return 'E'
 			}
-			if ok, e := l.read(); e != nil || !ok {
+			ok, err := l.read()
+			if err == nil && !ok && l.reapplied {
+				return l.yieldConflict()
+			}
+			if err != nil || !ok {
 				l.restore()
 				return 'E'
 			}
 		}
+	}
+	if !l.active {
 		l.display(true)
 		l.active = true
 	}

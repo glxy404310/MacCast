@@ -15,7 +15,6 @@ var (
 	vtPrepare                        func(uintptr) int32
 	vtEncode                         func(uintptr, ID, cmTime, cmTime, ID, uintptr, *uint32) int32
 	vtInvalidate                     func(uintptr)
-	findSymbol                       func(uintptr, string) *ID
 	blockBuffer                      func(ID) ID
 	blockSize                        func(ID) uintptr
 	copyBlock                        func(ID, uintptr, uintptr, *byte) int32
@@ -24,7 +23,7 @@ var (
 
 func compatibleClick(_ ID, _ SEL, _ ID) {
 	if currentCapture.Load() != nil {
-		dialog("请先停止直连投屏", "下次开始时使用所选编码。", "好", false)
+		notice("请先停止直连投屏", "下次开始时使用所选编码。")
 		return
 	}
 	if call(compatibleItem, "state") == 0 {
@@ -34,6 +33,7 @@ func compatibleClick(_ ID, _ SEL, _ ID) {
 		save("jpeg", "")
 		call(compatibleItem, "setState:", 0)
 	}
+	syncOptionItems()
 }
 
 // Keep capture and the JPEG option usable even if an optional VT symbol is unavailable.
@@ -45,7 +45,6 @@ func setupVideo() {
 	}()
 	vtHandle = library("VideoToolbox")
 	cm := library("CoreMedia")
-	purego.RegisterLibFunc(&findSymbol, purego.RTLD_DEFAULT, "dlsym")
 	purego.RegisterLibFunc(&vtCreate, vtHandle, "VTCompressionSessionCreate")
 	purego.RegisterLibFunc(&vtSet, vtHandle, "VTSessionSetProperty")
 	purego.RegisterLibFunc(&vtPrepare, vtHandle, "VTCompressionSessionPrepareToEncodeFrames")
@@ -113,7 +112,6 @@ func (d *capture) tryCodec(w, h int, hevc bool) bool {
 		set("MaxFrameDelayCount", num(1))
 		if set("AverageBitRate", num(d.bits(d.limit))) && vtPrepare(enc) == 0 {
 			d.vt = enc
-			d.vtStart = time.Now()
 			return true
 		}
 		vtInvalidate(enc)
@@ -124,6 +122,9 @@ func (d *capture) tryCodec(w, h int, hevc bool) bool {
 func (d *capture) closeEncoder() {
 	d.encMu.Lock()
 	defer d.encMu.Unlock()
+	d.releaseEncoderLocked()
+}
+func (d *capture) releaseEncoderLocked() {
 	if d.vt != 0 {
 		vtInvalidate(d.vt)
 		release(d.vt)
@@ -132,12 +133,20 @@ func (d *capture) closeEncoder() {
 }
 func (d *capture) encode(pixel ID) bool {
 	d.encMu.Lock()
-	defer d.encMu.Unlock()
+	defer func() {
+		if d.vtBroken.Load() {
+			d.releaseEncoderLocked()
+		}
+		d.encMu.Unlock()
+	}()
 	if currentCapture.Load() != d {
 		return true
 	}
 	if d.vt == 0 || d.vtBroken.Load() {
 		return false
+	}
+	if d.vtStart.IsZero() {
+		d.vtStart = time.Now()
 	}
 	elapsed := time.Since(d.vtStart)
 	if !d.started.Load() && elapsed > 2*time.Second {

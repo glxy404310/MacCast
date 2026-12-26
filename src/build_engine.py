@@ -78,11 +78,14 @@ patch('uxplay.cpp',[
 ('video_renderer_set_window_handle((uintptr_t)child);','mc_child=(uintptr_t)child;video_renderer_set_window_handle(mc_child);')
 ])
 patch('lib/raop_rtp_mirror.c',[
+('#include "raop_rtp_mirror.h"', '#include "raop_rtp_mirror.h"\nextern void mcReset(void);'),
 ('    int ret = netutils_parse_address(family, remote,',r'''    printf("MC:PEER %s\n",remote);fflush(stdout);
     int ret = netutils_parse_address(family, remote,'''),
-('                stream_fd = -1;',r'''                printf("MC:END\n");fflush(stdout);
+('                stream_fd = -1;',r'''                mcReset();
+                printf("MC:END\n");fflush(stdout);
                 stream_fd = -1;'''),
-('        CLOSESOCKET(stream_fd);',r'''        printf("MC:END\n");fflush(stdout);
+('        CLOSESOCKET(stream_fd);',r'''        mcReset();
+        printf("MC:END\n");fflush(stdout);
         CLOSESOCKET(stream_fd);''')])
 patch('renderers/video_renderer.c',[
 ('static uintptr_t external_window_handle = 0;', '#include <stdio.h>\nextern void mcAttach(GstElement*);\nstatic uintptr_t external_window_handle = 0;'),

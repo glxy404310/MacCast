@@ -36,12 +36,16 @@ func feedback(msg string) {
 	rate := d.pace.fps
 	d.rate.Store(rate)
 	d.encMu.Lock()
-	defer d.encMu.Unlock()
 	if d.vt != 0 {
-		for name, v := range map[string]int32{"ExpectedFrameRate": rate, "AverageBitRate": d.bits(rate)} {
+		for name, v := range map[string]int32{"ExpectedFrameRate": rate, "MaxKeyFrameInterval": rate, "AverageBitRate": d.bits(rate)} {
 			if key := vtKey("CompressionPropertyKey_" + name); key != 0 {
 				vtSet(d.vt, key, call(cl("NSNumber"), "numberWithInt:", v))
 			}
 		}
+	}
+	d.encMu.Unlock()
+	if d.stream != 0 && d.config != 0 {
+		call(d.config, "setMinimumFrameInterval:", cmTime{1, rate, 1, 0})
+		call(d.stream, "updateConfiguration:completionHandler:", d.config, ID(0))
 	}
 }

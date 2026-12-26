@@ -7,8 +7,8 @@
  <key>CFBundleName</key><string>MacCast</string>
  <key>CFBundleDisplayName</key><string>MacCast</string>
  <key>CFBundleIconFile</key><string>MacCast.icns</string>
- <key>CFBundleShortVersionString</key><string>0.5.2</string>
- <key>CFBundleVersion</key><string>7</string>
+ <key>CFBundleShortVersionString</key><string>0.5.5</string>
+ <key>CFBundleVersion</key><string>10</string>
  <key>CFBundlePackageType</key><string>APPL</string>
  <key>LSMinimumSystemVersion</key><string>13.0</string>
  <key>LSUIElement</key><true/>

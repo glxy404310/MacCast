@@ -9,7 +9,7 @@ static GstSample *mcLast=nullptr;
 static std::atomic<HWND> mcWindow{nullptr};
 static std::atomic<unsigned> mcSequence{0},mcPaints{0};
 static std::atomic<bool> mcRequested{false};
-static void mcReset() {
+extern "C" void mcReset(void) {
     std::lock_guard<std::mutex> lk(mcGuard);
     if(mcLast) gst_sample_unref(mcLast);
     mcLast=nullptr;mcSequence=0;mcPaints=0;mcRequested=false;

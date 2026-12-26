@@ -3,14 +3,19 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
+	"unicode"
 )
 
 const lidSocket = "/var/run/local.maccast.lid.sock"
@@ -23,18 +28,72 @@ var lidBusy bool
 
 func lidLabel(s string) { call(lidStatus, "setTitle:", ns("合盖 · "+s)) }
 func lidIdle() {
+	if lidBusy {
+		return
+	}
 	if load("autolid") == "1" {
-		lidLabel("等待扩展屏连接")
+		lidLabel("正在检查助手…")
+		go probeLid()
 	} else {
 		lidLabel("未启用")
 	}
 }
+
+func lidRequest(c net.Conn, command byte) byte {
+	b := [1]byte{command}
+	_, err := c.Write(b[:])
+	if err == nil {
+		_, err = io.ReadFull(c, b[:])
+	}
+	if err == nil {
+		return b[0]
+	}
+	if command == 'S' && (errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE)) {
+		return 'M'
+	}
+	return 'E'
+}
+
+func probeLid() {
+	// launchctl may return before the daemon has bound its socket.
+	until := time.Now().Add(1500 * time.Millisecond)
+	state := byte('D')
+	for {
+		c, err := net.DialTimeout("unix", lidSocket, 500*time.Millisecond)
+		if err == nil {
+			c.SetDeadline(time.Now().Add(3 * time.Second))
+			state = lidRequest(c, 'S')
+			c.Close()
+			break
+		}
+		if time.Now().After(until) {
+			break
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+	actions <- func() {
+		if !lidBusy && currentCapture.Load() == nil && load("autolid") == "1" {
+			lidLabel(lidMessage(state))
+		}
+	}
+}
+
+func lidInstalled() bool {
+	resolve := func(path string) string {
+		if resolved, err := filepath.EvalSymlinks(path); err == nil {
+			return resolved
+		}
+		return path
+	}
+	path, err := os.Executable()
+	return err == nil && resolve(path) == resolve(lidApp)
+}
+
 func lidAsk() {
-	if load("autolid") != "" || load("trusted") == "" {
+	if inDialog || lidBusy || load("autolid") != "" || load("trusted") == "" {
 		return
 	}
-	path, _ := os.Executable()
-	if path != lidApp {
+	if !lidInstalled() {
 		lidLabel("请先移到「应用程序」")
 		return
 	}
@@ -46,40 +105,66 @@ func lidClick(_ ID, _ SEL, item ID) {
 		return
 	}
 	if currentCapture.Load() != nil {
-		dialog("请先停止直连投屏", "结束投屏后可以安装或移除合盖助手。", "好", false)
+		notice("请先停止直连投屏", "结束投屏后可以安装或移除合盖助手。")
 		return
 	}
 	remove := item == lidRemove
-	path, _ := os.Executable()
-	if !remove && path != lidApp {
-		dialog("请先安装 MacCast", "将 MacCast.app 移到「应用程序」文件夹并重新打开。", "好", false)
+	if !remove && !lidInstalled() {
+		notice("请先安装 MacCast", "将 MacCast.app 移到「应用程序」文件夹并重新打开。")
 		return
 	}
 	title, desc, button := "启用自动合盖投屏？", "首次安装本机助手需要管理员授权。接电且扩展屏传输正常时，助手会暂时禁止系统睡眠。断开、拔电或接收端停止响应后自动恢复。请保持散热，勿在包中合盖投屏。以后无需每次确认。", "安装并启用"
 	if remove {
 		title, desc, button = "移除合盖助手？", "将恢复由 MacCast 更改的睡眠设置，并移除系统助手。", "移除"
 	}
-	lidBusy = true
-	defer func() { lidBusy = false }()
 	if _, ok := dialog(title, desc, button, false); !ok {
 		return
 	}
-	script, err := powerScript(remove)
-	if err == nil {
-		// Authorization is performed by macOS. The app does not handle passwords.
-		err = exec.Command("/usr/bin/osascript", "-e", "on run argv", "-e", "do shell script (item 1 of argv) with administrator privileges", "-e", "end run", "--", script).Run()
-	}
-	if err != nil {
-		lidLabel("授权未完成，请检查设置")
-		dialog("合盖助手操作未完成", "请先开盖使用。可以稍后重新授权，普通投屏仍可使用。", "知道了", false)
-		return
-	}
-	if remove {
-		save("autolid", "off")
-	} else {
-		save("autolid", "1")
-	}
-	lidIdle()
+	lidBusy = true
+	lidLabel("等待管理员授权…")
+	go func() {
+		script, err := powerScript(remove)
+		var out []byte
+		if err == nil {
+			// Authorization is performed by macOS. The app does not handle passwords.
+			out, err = exec.Command("/usr/bin/osascript", "-e", "on run argv", "-e", "do shell script (item 1 of argv) with administrator privileges", "-e", "end run", "--", script).CombinedOutput()
+		}
+		actions <- func() {
+			lidBusy = false
+			if err != nil {
+				detail := string(out)
+				if strings.Contains(detail, "-128") || strings.Contains(detail, "User canceled") {
+					lidLabel("已取消授权")
+					return
+				}
+				if strings.TrimSpace(detail) == "" {
+					detail = err.Error()
+				}
+				detail = strings.Join(strings.FieldsFunc(detail, func(r rune) bool {
+					return !unicode.IsPrint(r) || unicode.IsSpace(r)
+				}), " ")
+				if r := []rune(detail); len(r) > 180 {
+					detail = string(r[:180]) + "…"
+				}
+				lidLabel("授权未完成，请检查设置")
+				if !inDialog {
+					prompt(func() {
+						notice("合盖助手操作未完成", "请先开盖使用。可以稍后重新授权，普通投屏仍可使用。\n\n"+detail)
+					})
+				}
+				return
+			}
+			value := "1"
+			if remove {
+				value = "off"
+			}
+			if save("autolid", value) != nil {
+				lidLabel("无法保存合盖设置")
+				return
+			}
+			lidIdle()
+		}
+	}()
 }
 
 // Only fixed paths, numeric UID and validated build hashes enter the root script.
@@ -93,7 +178,15 @@ marker=/var/db/local.maccast.lid.active
 job=system/local.maccast.lid
 `
 	const stop = `if /bin/launchctl print "$job" >/dev/null 2>&1; then
- /bin/launchctl bootout "$job"
+ /bin/launchctl bootout "$job" || true
+ i=0
+ while /bin/launchctl print "$job" >/dev/null 2>&1; do
+  [ "$i" -lt 20 ] || exit 1
+  /bin/sleep 0.25
+  i=$((i+1))
+ done
+else
+ /bin/launchctl bootout system "$plist" >/dev/null 2>&1 || true
 fi
 if [ -f "$marker" ]; then
  /usr/bin/pmset -a disablesleep 0
@@ -101,7 +194,7 @@ if [ -f "$marker" ]; then
 fi
 `
 	if remove {
-		return pre + stop + `/bin/rm -f "$plist" "$helper"
+		return pre + stop + `/bin/rm -f "$plist" "$helper" /var/run/local.maccast.lid.sock
 `, nil
 	}
 	if os.Getuid() < 1 || len(lidDigest) != 64 || strings.Trim(lidDigest, "0123456789abcdef") != "" {
@@ -117,6 +210,7 @@ fi
 <key>Label</key><string>local.maccast.lid</string>
 <key>ProgramArguments</key><array><string>/Library/PrivilegedHelperTools/local.maccast.lid</string><string>%d</string><string>%s</string></array>
 <key>RunAtLoad</key><true/><key>KeepAlive</key><true/>
+<key>StandardErrorPath</key><string>/var/log/local.maccast.lid.log</string>
 <key>ThrottleInterval</key><integer>5</integer><key>ExitTimeOut</key><integer>12</integer>
 </dict></plist>`, os.Getuid(), digest)
 	return pre + `/bin/mkdir -p /Library/PrivilegedHelperTools
@@ -129,7 +223,13 @@ actual=$(/usr/bin/shasum -a 256 "$stage/tool" | /usr/bin/awk '{print $1}')
 /usr/bin/plutil -lint "$stage/job"
 ` + stop + `/usr/bin/install -o root -g wheel -m 0755 "$stage/tool" "$helper"
 /usr/bin/install -o root -g wheel -m 0644 "$stage/job" "$plist"
-/bin/launchctl bootstrap system "$plist"
+/bin/launchctl enable "$job" >/dev/null 2>&1 || true
+i=1
+until /bin/launchctl bootstrap system "$plist"; do
+ [ "$i" -lt 3 ] || exit 1
+ /bin/sleep 0.3
+ i=$((i+1))
+done
 `, nil
 }
 
@@ -150,38 +250,44 @@ func (d *capture) recordEcho(msg string) {
 func (d *capture) lidWatch() {
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
+	var mu sync.Mutex
 	var c net.Conn
 	closeLink := func() {
+		mu.Lock()
+		defer mu.Unlock()
 		if c != nil {
 			c.Close()
 			c = nil
 		}
 	}
 	defer closeLink()
+	// Closing the connection interrupts a heartbeat blocked in Read or Write.
+	go func() {
+		<-d.stop
+		closeLink()
+	}()
 	prev := byte(0)
 	for {
-		select {
-		case <-d.stop:
-			return
-		case <-tick.C:
-		}
 		if currentCapture.Load() != d {
 			return
 		}
 		state := byte('W')
 		if liveEcho(time.Since(d.began).Milliseconds(), d.lastEcho.Load()) {
+			mu.Lock()
 			if c == nil {
 				c, _ = net.DialTimeout("unix", lidSocket, 500*time.Millisecond)
 			}
+			link := c
+			mu.Unlock()
+			select {
+			case <-d.stop:
+				return
+			default:
+			}
 			state = 'E'
-			if c != nil {
-				c.SetDeadline(time.Now().Add(2200 * time.Millisecond))
-				var b [1]byte
-				if _, e := c.Write([]byte{'H'}); e == nil {
-					if _, e = io.ReadFull(c, b[:]); e == nil {
-						state = b[0]
-					}
-				}
+			if link != nil {
+				link.SetDeadline(time.Now().Add(10 * time.Second))
+				state = lidRequest(link, 'H')
 				if state == 'E' {
 					closeLink()
 				}
@@ -201,6 +307,11 @@ func (d *capture) lidWatch() {
 				}
 			}:
 			}
+		}
+		select {
+		case <-d.stop:
+			return
+		case <-tick.C:
 		}
 	}
 }

@@ -1,10 +1,36 @@
 package main
 
 import (
+	"fmt"
 	"reflect"
 	"testing"
 	"time"
 )
+
+func TestFirstClickCoalescesMoves(t *testing.T) {
+	start := time.Unix(1, 0)
+	area, dest := rectangle{100, 0, 2560, 1440}, point{120, 40}
+	g := firstClick{target: 43, positioned: true}
+	if !g.begin(start, "b 0 1", 43, area, dest, func(uint32, point) int32 { return 0 }) {
+		t.Fatal("could not arm click")
+	}
+	for _, event := range []string{"k 65 1", "b 0 0"} {
+		for i := 0; i < 2000; i++ {
+			if !g.hold(fmt.Sprintf("m %d 20", i)) {
+				t.Fatal("continuous motion cancelled the click")
+			}
+		}
+		if !g.hold(event) {
+			t.Fatal("lost event", event)
+		}
+	}
+	g.poll(start, 43, area, dest, true)
+	got, failed := g.poll(start.Add(30*time.Millisecond), 43, area, dest, true)
+	want := []string{"b 0 1", "m 1999 20", "k 65 1", "m 1999 20", "b 0 0"}
+	if failed || !reflect.DeepEqual(got, want) {
+		t.Fatalf("wrong input order: %v", got)
+	}
+}
 
 func TestFirstRemoteClick(t *testing.T) {
 	for _, area := range []rectangle{{1440, 0, 2560, 1440}, {-2560, -300, 2560, 1440}, {0, -1440, 2560, 1440}} {

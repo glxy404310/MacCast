@@ -38,8 +38,58 @@ class Check{
     lastFrame=(int)field("directFrames");
     if(++loops%6==0)sample.Invoke(f,null);
     if(f.Text!=last){last=f.Text;Console.WriteLine("title="+last);}
-    if((int)field("ack")==3)confirmed=true;
-    if(confirmed&&!(bool)field("access")&&!(bool)field("control"))revoked=true;
+    if(!confirmed&&(int)field("ack")==3){
+     var move=t.GetMethod("MoveTo",flags);
+     var center=new Point(panelView.Width/2,panelView.Height/2);
+     Action<Point,bool> check=(pt,hidden)=>{
+      move.Invoke(f,new object[]{pt});
+      if((bool)field("hideCursor")!=hidden)throw new Exception("pointer visibility at "+pt+" expected hidden="+hidden);
+     };
+     bool modern=(string)field("codec")!="JPEG";
+     bool native=(bool)field("streamCursorSupported");
+     bool hide=!modern||native;
+     // A real rate probe may have arrived already on a fast stream.
+     check(center,!(bool)field("localCursor"));
+     if(modern){
+      var mark=new byte[10];mark[8]=120;mark[9]=1;
+      t.GetMethod("EchoMedia",flags).Invoke(f,new object[]{mark,field("networkEpoch")});
+      if((bool)field("hideCursor")!=hide)throw new Exception("rate echo changed pointer mode");
+     }
+     check(new Point(-1,center.Y),false);
+     check(center,hide);
+     panelView.Capture=true;
+     try{
+      check(new Point(center.X,panelView.Height),false);
+      check(center,hide);
+     }finally{panelView.Capture=false;}
+     ((Button)field("back")).Focus();
+     if((bool)field("hideCursor"))throw new Exception("pointer hidden outside panel focus");
+     panelView.Focus();
+     check(center,hide);
+     var line=t.GetMethod("LinkLine",flags);
+     if(native){
+      var ack=t.GetField("ack",flags);
+      foreach(int state in new[]{0,1,2}){ack.SetValue(f,state);check(center,false);}
+     }
+     var toggle=t.GetMethod("ToggleBar",flags);
+     toggle.Invoke(f,null);
+     line.Invoke(f,new object[]{"cursor_failed"});
+     if(!(bool)field("barHidden")||!(bool)field("barForced")||!((Button)field("hideBar")).Visible)
+      throw new Exception("cursor warning did not preserve hidden toolbar setting");
+     check(center,false);
+     line.Invoke(f,new object[]{"cursor_ok"});
+     if(!(bool)field("barHidden")||(bool)field("barForced")||((Button)field("hideBar")).Visible)
+      throw new Exception("cursor recovery did not restore hidden toolbar");
+     toggle.Invoke(f,null);
+     if(!modern)check(new Point(0,center.Y),false);
+     check(center,hide);
+     Console.WriteLine("cursor negotiation, echo, drag, focus, exit, reentry and recovery OK, native="+native);
+     confirmed=true;
+    }
+    if(confirmed&&!(bool)field("access")&&!(bool)field("control")){
+     if((bool)field("hideCursor"))throw new Exception("pointer hidden after access revoked");
+     revoked=true;
+    }
    }
    var count=(int)field("directFrames");
    if((bool)field("direct")&&count>=4&&seen==0){

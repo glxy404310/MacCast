@@ -1,11 +1,12 @@
-MacCast Windows 0.5.2 + Mac 辅助程序 0.5.2  |  Windows 11 x64 + Apple Silicon Mac
+MacCast Windows 0.5.5 + Mac 辅助程序 0.5.5  |  Windows 11 x64 + Apple Silicon Mac
 ────────────────────────────────────────────
 
-从 0.5 更新
+从旧版更新到 0.5.5
 
     请先保存工作。Mac 菜单栏 MC → 停止直连投屏 → 退出 MacCast。
-    Windows 右键托盘 MacCast → 退出。用原路径的 MacCast.exe 重新打开。
-    Mac 端解压 MacCast-M4-0.5.2.zip，将 MacCast.app 替换到「应用程序」。
+    Windows 右键托盘 MacCast → 退出。打开新版文件夹，运行 MacCast.exe。
+    如需沿用原有开机启动路径，请在退出后将新版文件夹内的文件复制到原目录。
+    Mac 端解压 MacCast-M4-0.5.5.zip，将 MacCast.app 替换到「应用程序」。
     从「应用程序」打开新版，保留原配对。Mac 版未公证，首次授权请确认来源。
     如有提示，重新允许「辅助功能」和「屏幕与系统音频录制」。
 
@@ -43,10 +44,10 @@ MacCast Windows 0.5.2 + Mac 辅助程序 0.5.2  |  Windows 11 x64 + Apple Silico
 已配对用户   直接用局域网投屏
 
     1. 先从 Mac 的控制中心停止 AirPlay 屏幕镜像。点菜单栏 MC → 退出 MacCast。
-    2. 用 LanSend 发送 MacCast-M4-0.5.2.zip。在 Mac 上解压，将 MacCast.app
+    2. 用 LanSend 发送 MacCast-M4-0.5.5.zip。在 Mac 上解压，将 MacCast.app
        拖到「应用程序」中替换旧版，然后从「应用程序」重新打开。
        请勿在 Windows 上解压 Mac 应用。Mac 版未经 Apple 公证。
-    3. Windows 运行 MacCast-Windows 文件夹中的 MacCast.exe，标题应为 0.5.2。
+    3. Windows 运行 MacCast-Windows 文件夹中的 MacCast.exe，标题应为 0.5.5。
        原配对继续有效，Mac 端等 MC 显示已连接。若 Windows 地址变了，使用
        MC → 连接 Windows 重新输入当前地址，不需要清除配对。
     4. 在 MC 中选择「2K 扩展屏」或「主屏镜像」，再点「开始直连投屏」。
@@ -73,10 +74,14 @@ MacCast Windows 0.5.2 + Mac 辅助程序 0.5.2  |  Windows 11 x64 + Apple Silico
 
     窗口标题栏「上限」表示发送目标。「接收 / 绘制」是每秒收到的视频包数和
     成功提交绘制的新帧数，不代表屏幕实际刷新率。用连续滚动或拖动窗口
-    测试 10 秒，桌面静止时 FPS 低属于正常现象。控制时使用 Windows 本地光标，
-    未控制时恢复显示 Mac 光标。系统或应用改变鼠标形状时两端外观可能不同。
+    测试 10 秒，桌面静止时 FPS 低属于正常现象。
 
-    默认 H.264。网络吃紧可勾选「优先 HEVC · 节省带宽」。两端均为 0.5 时
+    两端都更新到 0.5.5 后，点击直连画面或进入全屏可接管键鼠。移动鼠标后，
+    Windows 会等 Mac 确认光标已就位，再隐藏画面内的本地指针。
+    光标随视频传输，移动时可能略有延迟。移到黑边、底栏或窗口外，切回 Windows，
+    或 Mac 报告光标未就位时，Windows 指针恢复。仅更新一端会沿用旧版光标行为。
+
+    默认 H.264。网络吃紧可勾选「优先 HEVC · 节省带宽」。两端均为 0.5.5 时
     会依据媒体往返时间和绘制丢帧情况调整帧率，保留输出分辨率。高刷模式
     可在 120、60、30 FPS 间调整，无法保证持续 120 FPS。标题中的 GPU 表示
     正在用硬件解码和 Direct3D 11 绘制。解码失败时可改回 H.264 或选择
@@ -99,7 +104,7 @@ MacCast Windows 0.5.2 + Mac 辅助程序 0.5.2  |  Windows 11 x64 + Apple Silico
 
 2   首次配对键鼠
 
-    用已有的 LanSend 把 MacCast-M4-0.5.2.zip 发到 Mac，在 Mac 上双击解压。
+    用已有的 LanSend 把 MacCast-M4-0.5.5.zip 发到 Mac，在 Mac 上双击解压。
     将 MacCast.app 拖进「应用程序」。不要在 Windows 上解压后再传应用目录，
     否则可能丢失 Mac 的执行权限。
 
@@ -108,7 +113,8 @@ MacCast Windows 0.5.2 + Mac 辅助程序 0.5.2  |  Windows 11 x64 + Apple Silico
     若有多个地址，选择连接同一路由器的网卡。若 Mac 程序已启动，从菜单栏
     「MC」选择「连接 Windows…」。
 
-    在两边核对六位数字，完全相同时分别确认。允许 MacCast 访问本地网络。
+    在两边核对六位数字，完全相同时先在 Mac 确认，再在 Windows 确认。
+    若配对超时或取消，请重新点击「配对 Mac」。允许 MacCast 访问本地网络。
     在 Mac「系统设置 → 隐私与安全性 → 辅助功能」中允许 MacCast 控制电脑。
     若列表里没有，可点加号选择「应用程序」中的 MacCast。菜单栏 MC 可以打开
     对应设置。授权后若仍显示未授权，退出 MacCast 辅助程序并重新打开。
@@ -129,7 +135,7 @@ MacCast Windows 0.5.2 + Mac 辅助程序 0.5.2  |  Windows 11 x64 + Apple Silico
 日常操作
 
     Ctrl + Alt + M        进入全屏，再按一次最小化并返回 Windows
-    F11                   在全屏和投屏窗口之间切换
+    F11                   在全屏和投屏窗口之间切换，退出全屏时保留控制
     Ctrl + Shift + Esc    尝试释放控制，Windows 可能优先打开任务管理器
     Alt + Tab             切回 Windows 应用，停止转发键鼠
     左 Ctrl + C / V        在 Mac 上发送 Command + C / V
@@ -158,7 +164,8 @@ MacCast Windows 0.5.2 + Mac 辅助程序 0.5.2  |  Windows 11 x64 + Apple Silico
     在窗口模式点击 Mac 桌面空白处，移动鼠标后停下。底部「Mac 已收到输入」
     表示 Mac 已调用系统输入接口。「Mac 光标已响应」表示采样的光标位置
     与目标相符。可在 Mac 的空白文本编辑窗口试打一个字母。
-    「Mac 未确认控制」时先关闭 Mac 菜单，退出重开 MacCast 并重新开始直连。
+    「Mac 未确认控制」时关闭 Mac 弹窗，点击画面重试。全屏下提示会在顶部
+    短暂显示，窗口模式会临时显示底栏。若控制服务停止，回到首页点「重启控制服务」。
     如提示光标未响应，按前面的第 4 步重新授权辅助功能，保留原有配对。
     配对服务使用局域网 IPv4 的 TCP 47632。查看 Windows 底部提示，
     检查 Mac 的本地网络和辅助功能权限。投屏与配对的来源 IP 必须一致。

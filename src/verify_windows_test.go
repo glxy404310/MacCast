@@ -68,11 +68,17 @@ func testStream(t *testing.T, fast, hevc bool) {
 		t.Fatal("control rejected")
 	}
 	send(c, "input_v4")
+	// H.264 exercises native cursor negotiation. HEVC simulates a 0.5.2 sender.
+	focus := "focus"
+	if fast && !hevc {
+		send(c, "cursor_stream")
+		focus = "focus_cursor"
+	}
 	send(c, "access")
 	got := make(chan bool, 1)
 	ackRate := make(chan bool, 1)
 	go func() {
-		expected := []string{"focus", "sync 0", "m 100 200", "b 0 1", "b 0 0", "k 65 1", "k 65 0"}
+		expected := []string{focus, "sync 0", "m 100 200", "b 0 1", "b 0 0", "k 65 1", "k 65 0"}
 		for r.Scan() {
 			if strings.HasPrefix(r.Text(), "rate ") {
 				select {
@@ -82,7 +88,7 @@ func testStream(t *testing.T, fast, hevc bool) {
 			}
 			if len(expected) > 0 && r.Text() == expected[0] {
 				expected = expected[1:]
-				if r.Text() == "focus" {
+				if r.Text() == focus {
 					send(c, "focus_ok")
 				}
 				if len(expected) == 0 {

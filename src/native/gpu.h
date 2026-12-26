@@ -5,6 +5,9 @@
 typedef struct {
  HWND wnd;
  int w,h,iw,ih;
+ AVBufferRef *dev_ref;
+ enum AVColorSpace colorspace;
+ enum AVColorRange range;
  ID3D11Device *device;
  IDXGISwapChain *swap;
  ID3D11VideoProcessorEnumerator *caps;
@@ -14,10 +17,23 @@ typedef struct {
 } Renderer;
 static Renderer renderer;
 #define DROP(x) do{if(x){IUnknown_Release((IUnknown*)(x));x=NULL;}}while(0)
-EXPORT void mc_reset(void){
+static void mc_reset_locked(void){
  Renderer *r=&renderer;
  DROP(r->dst);DROP(r->vp);DROP(r->caps);DROP(r->swap);DROP(r->device);
- memset(r,0,sizeof(*r));
+ // Keep the lock owner alive across a resize and until after unlock.
+ *r=(Renderer){.dev_ref=r->dev_ref};
+}
+EXPORT void mc_reset(void){
+ AVBufferRef *ref=renderer.dev_ref;
+ if(ref){
+  AVD3D11VADeviceContext *d=((AVHWDeviceContext*)ref->data)->hwctx;
+  d->lock(d->lock_ctx);
+  mc_reset_locked();
+  renderer.dev_ref=NULL;
+  d->unlock(d->lock_ctx);
+  av_buffer_unref(&ref);
+ }
+ sws_free_context(&readback_sws);
 }
 static enum AVPixelFormat pick(AVCodecContext*ctx,const enum AVPixelFormat *fmts){
  for(const enum AVPixelFormat *f=fmts; *f!=AV_PIX_FMT_NONE;f++)if(*f==AV_PIX_FMT_D3D11)return *f;
@@ -37,7 +53,7 @@ static void try_hardware(AVCodecContext *av){
 static int start_gpu(AVD3D11VADeviceContext *d,HWND wnd,int w,int h,AVFrame *f){
  Renderer *r=&renderer;
  if(r->dst&&r->wnd==wnd&&r->device==d->device&&r->w==w&&r->h==h&&r->iw==f->width&&r->ih==f->height)return 1;
- mc_reset();
+ mc_reset_locked();
  IDXGIDevice *dx=NULL;IDXGIAdapter *adapter=NULL;IDXGIFactory *factory=NULL;ID3D11Texture2D *target=NULL;
  int ok=0;
  REQUIRE(ID3D11Device_QueryInterface(d->device,&IID_IDXGIDevice,(void**)&dx));
@@ -72,14 +88,11 @@ static int start_gpu(AVD3D11VADeviceContext *d,HWND wnd,int w,int h,AVFrame *f){
  ID3D11VideoContext_VideoProcessorSetStreamFrameFormat(v,r->vp,0,D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE);
  D3D11_VIDEO_COLOR black={0};black.RGBA.A=1;
  ID3D11VideoContext_VideoProcessorSetOutputBackgroundColor(v,r->vp,FALSE,&black);
- D3D11_VIDEO_PROCESSOR_COLOR_SPACE cs={0};
- cs.YCbCr_Matrix=f->colorspace!=AVCOL_SPC_SMPTE170M;
- cs.Nominal_Range=f->color_range==AVCOL_RANGE_JPEG?2:1;
- ID3D11VideoContext_VideoProcessorSetStreamColorSpace(v,r->vp,0,&cs);
+ r->colorspace=AVCOL_SPC_NB;
+ r->range=AVCOL_RANGE_NB;
  ok=1;
 done:
  DROP(target);DROP(factory);DROP(adapter);DROP(dx);
- if(!ok)mc_reset();
  return ok;
 }
 static int present_gpu(AVFrame*f,HWND wnd,int w,int h){
@@ -88,10 +101,21 @@ static int present_gpu(AVFrame*f,HWND wnd,int w,int h){
  AVD3D11VADeviceContext *d=(AVD3D11VADeviceContext*)frames->device_ctx->hwctx;
  if(!d||!d->video_device||!d->video_context)return 0;
  Renderer *r=&renderer;
+ // Drop the previous device under its own lock before acquiring the new one.
+ if(r->dev_ref && (r->device!=d->device || r->dev_ref->data!=frames->device_ref->data))mc_reset();
+ if(!r->dev_ref && !(r->dev_ref=av_buffer_ref(frames->device_ref)))return 0;
  ID3D11VideoProcessorInputView *src=NULL;
  int ok=0;
  d->lock(d->lock_ctx);
  if(!start_gpu(d,wnd,w,h,f))goto done;
+ if(r->colorspace!=f->colorspace || r->range!=f->color_range){
+  D3D11_VIDEO_PROCESSOR_COLOR_SPACE cs={0};
+  cs.YCbCr_Matrix=f->colorspace!=AVCOL_SPC_SMPTE170M;
+  cs.Nominal_Range=f->color_range==AVCOL_RANGE_JPEG?2:1;
+  ID3D11VideoContext_VideoProcessorSetStreamColorSpace(d->video_context,r->vp,0,&cs);
+  r->colorspace=f->colorspace;
+  r->range=f->color_range;
+ }
  D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC iv={0};
  iv.ViewDimension=D3D11_VPIV_DIMENSION_TEXTURE2D;iv.Texture2D.ArraySlice=(UINT)(uintptr_t)f->data[1];
  REQUIRE(ID3D11VideoDevice_CreateVideoProcessorInputView(d->video_device,(ID3D11Resource*)f->data[0],r->caps,&iv,&src));
@@ -100,7 +124,9 @@ static int present_gpu(AVFrame*f,HWND wnd,int w,int h){
  REQUIRE(IDXGISwapChain_Present(r->swap,0,0));
  ok=1;
 done:
- DROP(src);d->unlock(d->lock_ctx);
- if(!ok)mc_reset();
+ DROP(src);
+ if(!ok)mc_reset_locked();
+ d->unlock(d->lock_ctx);
+ if(!ok)av_buffer_unref(&r->dev_ref);
  return ok;
 }

@@ -9,6 +9,8 @@ import (
 )
 
 var (
+	findSymbol                  func(uintptr, string) *ID
+	sourceFlags                 func(int32) uint64
 	moveOnDisplay               func(uint32, point) int32
 	trust, canPost, requestPost func() bool
 	getEvent                    func(uintptr) uintptr
@@ -36,6 +38,8 @@ func native() {
 	library("AppKit")
 	a := library("ApplicationServices")
 	cg := library("CoreGraphics")
+	purego.RegisterLibFunc(&findSymbol, purego.RTLD_DEFAULT, "dlsym")
+	purego.RegisterLibFunc(&sourceFlags, cg, "CGEventSourceFlagsState")
 	purego.RegisterLibFunc(&trust, a, "AXIsProcessTrusted")
 	purego.RegisterLibFunc(&canPost, cg, "CGPreflightPostEventAccess")
 	purego.RegisterLibFunc(&requestPost, cg, "CGRequestPostEventAccess")
@@ -65,25 +69,28 @@ var keys = map[int]uint16{
 }
 
 type controls struct {
-	first       firstClick
-	hideAfter   time.Time
-	posted      bool
-	check       time.Time
-	cursorState int
-	retry       bool
-	down        map[uint16]bool
-	buttons     [3]bool
-	pos         point
-	last        point
-	clickTime   time.Time
-	count       int64
+	first        firstClick
+	streamCursor bool
+	hideAfter    time.Time
+	posted       bool
+	check        time.Time
+	cursorState  int
+	retry        bool
+	down         map[uint16]bool
+	buttons      [3]bool
+	pos          point
+	last         point
+	clickTime    time.Time
+	lastButton   int
+	btnCount     [3]int64
+	count        int64
 }
 
-func (d *controls) emit(ev uintptr) {
+func (d *controls) emit(ev uintptr, mods uint64) {
 	if ev == 0 {
 		return
 	}
-	var mods uint64
+	mods |= sourceFlags(1) & (1 << 16) // HID Caps Lock
 	for k, v := range d.down {
 		if v {
 			switch k {
@@ -115,7 +122,12 @@ func (d *controls) key(code uint16, press bool) {
 		field(ev, 8, 1)
 	}
 	d.down[code] = press
-	d.emit(ev)
+	var mods uint64
+	switch code {
+	case 123, 124, 125, 126, 114, 115, 116, 117, 119, 121, 96, 97, 98, 99, 100, 101, 103, 109, 111, 118, 120, 122:
+		mods |= 1 << 23 // SecondaryFn
+	}
+	d.emit(ev, mods)
 }
 func (d *controls) button(b int, on bool) {
 	if b < 0 || b > 2 {
@@ -134,16 +146,18 @@ func (d *controls) button(b int, on bool) {
 		return
 	}
 	if on {
-		if time.Since(d.clickTime) < 450*time.Millisecond && math.Hypot(d.pos.X-d.last.X, d.pos.Y-d.last.Y) < 5 {
+		if d.lastButton == b && time.Since(d.clickTime) < 450*time.Millisecond && math.Hypot(d.pos.X-d.last.X, d.pos.Y-d.last.Y) < 5 {
 			d.count++
 		} else {
 			d.count = 1
 		}
 		d.last = d.pos
+		d.lastButton = b
+		d.btnCount[b] = d.count
 		d.clickTime = time.Now()
 	}
-	field(e, 1, d.count)
-	d.emit(e)
+	field(e, 1, d.btnCount[b])
+	d.emit(e, 0)
 }
 func inputAllowed() bool { return trust() && canPost() }
 
@@ -153,7 +167,7 @@ func (d *controls) verify(now time.Time) {
 		return
 	}
 	d.check = time.Time{}
-	if d.buttons != [3]bool{} {
+	if d.first.waiting() || d.buttons != [3]bool{} {
 		return
 	}
 	ev := getEvent(0)
@@ -163,11 +177,22 @@ func (d *controls) verify(now time.Time) {
 	p := location(ev)
 	release(ev)
 	state := 1
-	if math.Hypot(p.X-d.pos.X, p.Y-d.pos.Y) > 8 {
-		if !d.retry && inputAllowed() && warp(d.pos) == 0 {
-			d.retry = true
-			d.check = now.Add(80 * time.Millisecond)
-			return
+	target := d.first.target
+	var area rectangle
+	if target != 0 {
+		area = bounds(target)
+	}
+	if (target != 0 && !area.contains(p)) || math.Hypot(p.X-d.pos.X, p.Y-d.pos.Y) > 8 {
+		if !d.retry && inputAllowed() {
+			if target == 0 {
+				d.retry = warp(d.pos) == 0
+			} else if target == controlDisplay() && area.contains(d.pos) {
+				d.retry = moveOnDisplay(target, point{d.pos.X - area.X, d.pos.Y - area.Y}) == 0
+			}
+			if d.retry {
+				d.check = now.Add(80 * time.Millisecond)
+				return
+			}
 		}
 		state = -1
 	}
@@ -184,6 +209,7 @@ func (d *controls) reset() {
 	d.first.arm(0)
 	d.hideAfter = time.Time{}
 	d.clickTime = time.Time{}
+	d.lastButton = -1
 	d.cursorState = 0
 	d.check = time.Time{}
 	for k, v := range d.down {
@@ -241,8 +267,10 @@ func (d *controls) advance(now time.Time) {
 			d.input(msg)
 		}
 		send(conn, "cursor_ok")
-		// Hide the streamed cursor only after the user has completed the first gesture.
-		d.hideAfter = now.Add(160 * time.Millisecond)
+		// Only legacy receivers draw a local cursor after the first gesture.
+		if !d.streamCursor {
+			d.hideAfter = now.Add(160 * time.Millisecond)
+		}
 	}
 	if !d.hideAfter.IsZero() && !now.Before(d.hideAfter) && d.buttons == [3]bool{} {
 		d.hideAfter = time.Time{}
@@ -288,10 +316,12 @@ func (d *controls) input(s string) {
 				break
 			}
 		}
-		d.emit(mouse(0, typ, d.pos, b))
-		if d.first.target == 0 && d.cursorState <= 0 && typ == 5 {
+		d.emit(mouse(0, typ, d.pos, b), 0)
+		if !d.first.waiting() && d.cursorState <= 0 && typ == 5 {
 			d.retry = false
-			d.check = time.Now().Add(90 * time.Millisecond)
+			if d.check.IsZero() {
+				d.check = time.Now().Add(90 * time.Millisecond)
+			}
 		}
 	case "b":
 		if d.first.target != 0 {
@@ -304,13 +334,14 @@ func (d *controls) input(s string) {
 				d.cancelClick()
 				return
 			}
-			d.emit(mouse(0, 5, d.pos, 0))
+			d.check = time.Time{}
+			d.emit(mouse(0, 5, d.pos, 0), 0)
 			return
 		}
 		d.button(x, y == 1)
 	case "w":
 		if x >= -12000 && x <= 12000 {
-			d.emit(wheel(0, 0, 1, int32(x/2)))
+			d.emit(wheel(0, 0, 1, int32(x/2)), 0)
 		}
 	}
 }

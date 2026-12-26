@@ -14,7 +14,8 @@ import (
 	"time"
 )
 
-func TestPair(t *testing.T) {
+func startTestLink(t *testing.T) (string, io.Writer, func(string)) {
+	t.Helper()
 	tmp := t.TempDir()
 	t.Setenv("APPDATA", tmp)
 	exe := os.Getenv("MC_TEST_LINK")
@@ -27,9 +28,10 @@ func TestPair(t *testing.T) {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer func() { wr.Close(); cmd.Process.Kill(); cmd.Wait() }()
+	t.Cleanup(func() { wr.Close(); cmd.Wait() })
 	r := bufio.NewReader(rd)
 	expect := func(v string) {
+		t.Helper()
 		s, e := r.ReadString('\n')
 		if e != nil || strings.TrimSpace(s) != v {
 			t.Fatalf("want %s got %q %v", v, s, e)
@@ -37,19 +39,27 @@ func TestPair(t *testing.T) {
 	}
 	expect("LISTEN false")
 	t.Setenv("APPDATA", t.TempDir())
-	cert := setup()
-	connect := func() (net.Conn, string) {
-		c, e := tls.Dial("tcp4", "127.0.0.1:"+port, &tls.Config{InsecureSkipVerify: true, Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13})
-		if e != nil {
-			t.Fatal(e)
-		}
-		_, code, e := auth(c)
-		if e != nil {
-			t.Fatal(e)
-		}
-		c.SetDeadline(time.Now().Add(3 * time.Second))
-		return c, code
+	return tmp, wr, expect
+}
+
+func dialTestLink(t *testing.T, cert tls.Certificate) (*tls.Conn, string) {
+	t.Helper()
+	c, e := tls.Dial("tcp4", "127.0.0.1:"+port, &tls.Config{InsecureSkipVerify: true, Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13})
+	if e != nil {
+		t.Fatal(e)
 	}
+	_, code, e := auth(c)
+	if e != nil {
+		t.Fatal(e)
+	}
+	c.SetDeadline(time.Now().Add(3 * time.Second))
+	return c, code
+}
+
+func TestPair(t *testing.T) {
+	tmp, wr, expect := startTestLink(t)
+	cert := setup()
+	connect := func() (*tls.Conn, string) { return dialTestLink(t, cert) }
 	c, _ := connect()
 	if lineReader(c).Scan() {
 		t.Fatal("unexpected connection before pairing")
@@ -60,12 +70,17 @@ func TestPair(t *testing.T) {
 	c, code := connect()
 	expect("CHECK " + code + " 127.0.0.1")
 	fmt.Fprintln(wr, "yes "+code)
-	expect("ON 127.0.0.1")
 	s := lineReader(c)
-	if !s.Scan() || s.Text() != "OK" {
-		t.Fatal("not paired")
+	if !s.Scan() || s.Text() != "OK" || !s.Scan() || s.Text() != "ping" {
+		t.Fatal("missing confirmation probe")
 	}
-	v, err := mirrorClient(cert, "127.0.0.1", fingerprint(c.(*tls.Conn).ConnectionState()))
+	if _, e := os.Stat(tmp + "/MacCast-Link/trusted"); !os.IsNotExist(e) {
+		t.Fatal("trusted before the Mac confirmed")
+	}
+	send(c, "input_v4")
+	expect("ON 127.0.0.1")
+	expect("input_v4")
+	v, err := mirrorClient(cert, "127.0.0.1", fingerprint(c.ConnectionState()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,8 +121,24 @@ func TestPair(t *testing.T) {
 	}
 	c.Close()
 	cert = trusted
+	// A stalled handshake must not delay either trusted connection.
+	stalled, err := net.Dial("tcp4", "127.0.0.1:"+port)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stalled.Close()
+	started := time.Now()
 	c, _ = connect()
 	expect("ON 127.0.0.1")
+	if time.Since(started) > 3*time.Second {
+		t.Fatal("slow handshake blocked another client")
+	}
+	replacement, _ := connect()
+	defer replacement.Close()
+	expect("OFF")
+	expect("ON 127.0.0.1")
+	send(replacement, "access")
+	expect("access")
 	fmt.Fprintln(wr, "forget")
 	expect("OFF")
 	expect("LISTEN false")
@@ -115,4 +146,80 @@ func TestPair(t *testing.T) {
 	if _, e := os.Stat(tmp + "/MacCast-Link/trusted"); !os.IsNotExist(e) {
 		t.Fatal("forget failed")
 	}
+}
+
+func TestPendingCancelled(t *testing.T) {
+	t.Run("immediate", func(t *testing.T) {
+		tmp, wr, expect := startTestLink(t)
+		cert := setup()
+		for _, stage := range []string{"before yes", "after OK", "invalid reply"} {
+			fmt.Fprintln(wr, "pair")
+			expect("PAIR")
+			c, code := dialTestLink(t, cert)
+			expect("CHECK " + code + " 127.0.0.1")
+			if stage != "before yes" {
+				fmt.Fprintln(wr, "yes "+code)
+				s := lineReader(c)
+				if !s.Scan() || s.Text() != "OK" || !s.Scan() || s.Text() != "ping" {
+					t.Fatal("missing probe", stage)
+				}
+			}
+			started := time.Now()
+			if stage == "invalid reply" {
+				send(c, "not a confirmation")
+			} else {
+				c.Close()
+			}
+			expect("CANCEL")
+			expect("LISTEN false")
+			if time.Since(started) > 2*time.Second {
+				t.Fatal("pending connection was not released promptly", stage)
+			}
+			c.Close()
+			if stage == "before yes" {
+				fmt.Fprintln(wr, "yes "+code)
+				expect("LISTEN false")
+			}
+			if _, e := os.Stat(tmp + "/MacCast-Link/trusted"); !os.IsNotExist(e) {
+				t.Fatal("cancelled pairing wrote trusted", stage)
+			}
+		}
+		fmt.Fprintln(wr, "pair")
+		expect("PAIR")
+		c, code := dialTestLink(t, cert)
+		defer c.Close()
+		expect("CHECK " + code + " 127.0.0.1")
+		fmt.Fprintln(wr, "yes "+code)
+		s := lineReader(c)
+		if !s.Scan() || s.Text() != "OK" || !s.Scan() || s.Text() != "ping" {
+			t.Fatal("missing new probe")
+		}
+		send(c, "pong")
+		expect("ON 127.0.0.1")
+	})
+	t.Run("timeout", func(t *testing.T) {
+		bin := t.TempDir() + "/Link.exe"
+		flags := fmt.Sprintf("-X main.port=%s -X main.confirmWait=400ms", port)
+		if out, err := exec.Command("go", "build", "-ldflags", flags, "-o", bin, ".").CombinedOutput(); err != nil {
+			t.Fatalf("build timeout helper: %v\n%s", err, out)
+		}
+		t.Setenv("MC_TEST_LINK", bin)
+		tmp, wr, expect := startTestLink(t)
+		cert := setup()
+		fmt.Fprintln(wr, "pair")
+		expect("PAIR")
+		c, code := dialTestLink(t, cert)
+		defer c.Close()
+		expect("CHECK " + code + " 127.0.0.1")
+		fmt.Fprintln(wr, "yes "+code)
+		s := lineReader(c)
+		if !s.Scan() || s.Text() != "OK" || !s.Scan() || s.Text() != "ping" {
+			t.Fatal("missing probe")
+		}
+		expect("CANCEL")
+		expect("LISTEN false")
+		if _, e := os.Stat(tmp + "/MacCast-Link/trusted"); !os.IsNotExist(e) {
+			t.Fatal("timed out pairing wrote trusted")
+		}
+	})
 }

@@ -14,12 +14,14 @@ type candidate struct {
 	peer, code, ip string
 }
 
+var confirmWait string
+
 func main() {
 	cert := setup()
 	cfg := &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13, ClientAuth: tls.RequireAnyClientCert, NextProtos: []string{mediaPro, mediaFast, mediaProtocol}}
 	ln, e := net.Listen("tcp4", ":"+port)
 	if e != nil {
-		fmt.Println("ERROR 47632")
+		fmt.Println("ERROR", port)
 		return
 	}
 	defer ln.Close()
@@ -38,6 +40,7 @@ func main() {
 		close(commands)
 	}()
 	go func() {
+		slots := make(chan struct{}, 16)
 		for {
 			conn, e := ln.Accept()
 			if e != nil {
@@ -48,19 +51,27 @@ func main() {
 				conn.Close()
 				continue
 			}
-			c := tls.Server(conn, cfg)
-			id, code, err := auth(c)
-			if err != nil {
-				c.Close()
-				continue
+			select {
+			case slots <- struct{}{}:
+				go func() {
+					defer func() { <-slots }()
+					c := tls.Server(conn, cfg)
+					id, code, err := auth(c)
+					if err != nil {
+						c.Close()
+						return
+					}
+					events <- candidate{c, id, code, ip}
+				}()
+			default:
+				conn.Close()
 			}
-			events <- candidate{c, id, code, ip}
 		}
 	}()
 	var current, pending candidate
 	var video *tls.Conn
 	closedVideo := make(chan *tls.Conn, 1)
-	var until time.Time
+	var until, confirmUntil time.Time
 	tick := time.NewTicker(time.Second)
 	trusted := load("trusted")
 	fmt.Println("LISTEN", trusted != "")
@@ -79,29 +90,34 @@ func main() {
 			pending.c.Close()
 			pending = candidate{}
 		}
+		until, confirmUntil = time.Time{}, time.Time{}
+	}
+	cancel := func() {
+		reject()
+		fmt.Println("CANCEL")
+		fmt.Println("LISTEN", trusted != "")
+	}
+	// One scanner owns the connection from CHECK through the entire session.
+	watch := func(c *tls.Conn, deadline time.Time) {
+		c.SetReadDeadline(deadline)
+		go func() {
+			s := lineReader(c)
+			for s.Scan() {
+				replies <- response{c, s.Text()}
+				c.SetReadDeadline(time.Now().Add(7 * time.Second))
+			}
+			replies <- response{c, "OFF"}
+		}()
 	}
 	connect := func(p candidate) {
 		drop()
-		current = p
 		if send(p.c, "OK") != nil {
-			drop()
+			p.c.Close()
 			return
 		}
+		current = p
+		watch(p.c, time.Now().Add(7*time.Second))
 		fmt.Println("ON", p.ip)
-		go func() {
-			s := lineReader(p.c)
-			for {
-				p.c.SetReadDeadline(time.Now().Add(7 * time.Second))
-				if !s.Scan() {
-					break
-				}
-				v := s.Text()
-				if strings.HasPrefix(v, "clip ") || v == "access" || v == "denied" || v == "input_v4" || v == "focus_ok" || v == "input_ok" || v == "cursor_ok" || v == "cursor_failed" {
-					replies <- response{p.c, v}
-				}
-			}
-			replies <- response{p.c, "OFF"}
-		}()
 	}
 	for {
 		select {
@@ -119,20 +135,48 @@ func main() {
 				go func(c *tls.Conn) { relay(c, os.Stderr); closedVideo <- c }(p.c)
 				continue
 			}
-			if p.peer == trusted && trusted != "" && current.c == nil {
+			if p.peer == trusted && trusted != "" {
 				connect(p)
 			} else if trusted == "" && time.Now().Before(until) && pending.c == nil {
 				pending = p
+				watch(p.c, until)
 				fmt.Println("CHECK", p.code, p.ip)
 			} else {
 				p.c.Close()
 			}
 		case v := <-replies:
+			if v.conn == pending.c {
+				if !time.Now().Before(confirmUntil) {
+					cancel()
+					continue
+				}
+				switch v.text {
+				case "pong", "input_v4", "cursor_stream", "access", "denied":
+				default:
+					cancel()
+					continue
+				}
+				if save("trusted", pending.peer) != nil {
+					cancel()
+					fmt.Println("ERROR identity")
+					continue
+				}
+				trusted, current = pending.peer, pending
+				pending = candidate{}
+				until, confirmUntil = time.Time{}, time.Time{}
+				current.c.SetReadDeadline(time.Now().Add(7 * time.Second))
+				fmt.Println("ON", current.ip)
+			}
 			if v.conn == current.c {
-				if v.text == "OFF" {
+				switch v.text {
+				case "OFF":
 					drop()
-				} else {
+				case "access", "denied", "input_v4", "cursor_stream", "focus_ok", "input_ok", "cursor_ok", "cursor_failed":
 					fmt.Println(v.text)
+				default:
+					if strings.HasPrefix(v.text, "clip ") {
+						fmt.Println(v.text)
+					}
 				}
 			}
 		case v, ok := <-commands:
@@ -145,43 +189,44 @@ func main() {
 					video.Close()
 				}
 			case "pair":
-				if trusted == "" {
+				if trusted == "" && pending.c == nil {
 					until = time.Now().Add(90 * time.Second)
 					fmt.Println("PAIR")
 				}
 			case "cancel":
-				reject()
-				until = time.Time{}
-				fmt.Println("CANCEL")
+				cancel()
 			case "forget":
 				drop()
 				reject()
-				until = time.Time{}
 				save("trusted", "")
 				trusted = load("trusted")
 				fmt.Println("LISTEN", trusted != "")
 			default:
 				if strings.HasPrefix(v, "yes ") {
-					if pending.c != nil && v == "yes "+pending.code && time.Now().Before(until) {
-						if save("trusted", pending.peer) != nil {
-							reject()
-							fmt.Println("ERROR identity")
-							continue
-						}
-						trusted = pending.peer
-						until = time.Time{}
-						connect(pending)
-						pending = candidate{}
+					if pending.c == nil || v != "yes "+pending.code || !time.Now().Before(until) {
+						reject()
+						fmt.Println("LISTEN", trusted != "")
+						continue
 					}
+					if send(pending.c, "OK") != nil || send(pending.c, "ping") != nil {
+						cancel()
+						continue
+					}
+					confirmUntil = until
+					if d, err := time.ParseDuration(confirmWait); err == nil && d > 0 {
+						if capAt := time.Now().Add(d); capAt.Before(confirmUntil) {
+							confirmUntil = capAt
+						}
+					}
+					until = time.Time{}
+					pending.c.SetReadDeadline(confirmUntil)
 				} else if current.c != nil && send(current.c, v) != nil {
 					drop()
 				}
 			}
 		case <-tick.C:
-			if !until.IsZero() && time.Now().After(until) {
-				reject()
-				until = time.Time{}
-				fmt.Println("CANCEL")
+			if (!until.IsZero() && time.Now().After(until)) || (!confirmUntil.IsZero() && time.Now().After(confirmUntil)) {
+				cancel()
 			}
 			if current.c != nil && send(current.c, "ping") != nil {
 				drop()

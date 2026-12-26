@@ -7,12 +7,12 @@
   局域网镜像与扩展，支持 Windows 键鼠控制
 </p>
 <p align="center">
-  <a href="https://github.com/glxy404310/MacCast/releases/download/v0.5.2/MacCast-Windows-0.5.2-x64.zip"><strong>下载 Windows 接收端</strong></a>
+  <a href="https://github.com/glxy404310/MacCast/releases/download/v0.5.5/MacCast-Windows-0.5.5-x64.zip"><strong>下载 Windows 接收端</strong></a>
   &nbsp; · &nbsp;
-  <a href="https://github.com/glxy404310/MacCast/releases/download/v0.5.2/MacCast-M4-0.5.2.zip"><strong>下载 Mac 发送端</strong></a>
+  <a href="https://github.com/glxy404310/MacCast/releases/download/v0.5.5/MacCast-M4-0.5.5.zip"><strong>下载 Mac 发送端</strong></a>
 </p>
 <p align="center">
-  <a href="https://github.com/glxy404310/MacCast/releases/tag/v0.5.2">v0.5.2 与校验值</a> ·
+  <a href="https://github.com/glxy404310/MacCast/releases/tag/v0.5.5">v0.5.5 与校验值</a> ·
   <a href="guide.txt">使用说明</a> ·
   <a href="BUILD.md">构建指南</a>
 </p>
@@ -37,23 +37,23 @@
 - **Windows 11 x64** · 完整解压下载包，运行 `MacCast.exe`。请保留同目录下的 `Link.exe`、`engine` 和 `licenses`。
 - **Apple 芯片 Mac，macOS 13 或更高版本** · 在 Mac 上解压，将 `MacCast.app` 拖进「应用程序」并打开。菜单栏会出现 **MC**。
 
-Windows 版未做发行商签名，Mac 版使用临时签名，未经 Apple 公证。请核对[下载来源和 SHA-256 校验值](https://github.com/glxy404310/MacCast/releases/tag/v0.5.2)，保留系统安全保护。
+Windows 版未做发行商签名，Mac 版带有完整本地临时签名（含 `_CodeSignature/CodeResources`），未经 Apple 公证。请核对[下载来源和 SHA-256 校验值](https://github.com/glxy404310/MacCast/releases/tag/v0.5.5)，保留系统安全保护。
 
 ### 2. 配对 Mac
 
 让两台电脑连入同一可信局域网。在 Windows 接收端点击右侧的 **配对 Mac**。
 
 <p align="center">
-  <img src="docs/images/receiver.png" width="680" alt="MacCast 接收端首页，配对 Mac 按钮位于本机地址右侧">
+  <img src="docs/images/receiver.png" width="680" alt="MacCast 接收端首页，Fluent 2 浅色分组卡片布局">
 </p>
 
-在 Mac 上点 **MC → 连接 Windows…**，输入 Windows 窗口中的「本机地址」。下图为本机测试时的示例地址，请以自己窗口里的数字为准。
+在 Mac 上点 **MC → 连接 Windows…**，输入 Windows 窗口中的「本机局域网地址」（可直接点击右侧 **复制**）。下图为本机测试时的示例地址，请以自己窗口里的数字为准。
 
-![等待配对状态，显示本机地址和取消配对按钮](docs/images/pairing.png)
+![等待配对状态，显示本机局域网地址和取消配对按钮](docs/images/pairing.png)
 
-核对两端显示的六位数字，一致后分别确认。在 Mac「系统设置 → 隐私与安全性」中，允许 MacCast 录制屏幕。需要键鼠控制时，再授予「辅助功能」权限。按系统提示重新打开应用。Windows 显示绿色的「控制通道已连接」时，键鼠配对已完成。
+核对两端显示的六位数字，一致后分别确认。在 Mac「系统设置 → 隐私与安全性」中，允许 MacCast 录制屏幕。需要键鼠控制时，再授予「辅助功能」权限。按系统提示重新打开应用。Windows 卡片圆点变绿并显示「控制通道已连接」时，键鼠配对已完成。
 
-![授权完成后的测试界面，绿色文字显示控制通道已连接](docs/images/connected.png)
+![授权完成后的测试界面，绿色状态点显示控制通道已连接](docs/images/connected.png)
 
 ### 3. 开始投屏
 
@@ -65,7 +65,7 @@ Windows 版未做发行商签名，Mac 版使用临时签名，未经 Apple 公�
 | 隐藏或恢复底栏 | <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>B</kbd> |
 | 进入全屏，再按一次最小化回到 Windows | <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>M</kbd> |
 
-**结束投屏**时，右键 Windows 托盘图标选择「断开直连投屏」，或在 Mac 点「停止直连投屏」。点击 Windows 窗口的 × 只会隐藏窗口，投屏仍会继续。
+**结束投屏**时，可在首页点击「断开直连」、右键 Windows 托盘图标选择「断开直连投屏」，或在 Mac 点「停止直连投屏」。点击 Windows 窗口的 × 只会隐藏窗口，投屏仍会继续。
 
 ## 常见问题
 
@@ -83,7 +83,7 @@ Windows 版未做发行商签名，Mac 版使用临时签名，未经 Apple 公�
 
 接通电源，选择「2K 扩展屏」。首次在 **MC → 启用或修复自动合盖…** 中授权安装本机助手，等菜单显示「合盖 · 已就绪 · 可以合盖」后再合盖。
 
-助手会临时禁止系统睡眠。请保持通风，投屏期间不要把电脑放进包里。结束时建议先开盖再断开。正常断开、拔电或心跳超时后，助手会尝试恢复原睡眠设置。
+助手会临时禁止系统睡眠，并在投屏期间周期性复检系统电源状态；若检测到 LidAwake 等其他合盖工具发生写冲突，会主动停止抢占并在菜单栏明确提示。请保持通风，投屏期间不要把电脑放进包里。结束时建议先开盖再断开。正常断开、拔电或心跳超时后，助手会尝试恢复原睡眠设置。
 
 卸载应用前，请先在 MC 中选择「移除合盖助手…」。恢复异常时请参阅[使用说明](guide.txt)。
 
